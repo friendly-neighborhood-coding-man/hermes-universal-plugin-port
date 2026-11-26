@@ -23,11 +23,12 @@ else:
     from uvp_arxiv_p4 import P4Error, approval_phrase, fetch_once, prepare
 
 
-def _receipts_dir() -> Path:
-    raw = os.environ.get("HERMES_HOME", "").strip()
-    if not raw:
-        raise P4Error("HERMES_HOME must be set explicitly for evidence storage")
-    home = Path(raw)
+def _receipts_dir(home: Path | None = None) -> Path:
+    if home is None:
+        raw = os.environ.get("HERMES_HOME", "").strip()
+        if not raw:
+            raise P4Error("HERMES_HOME must be set explicitly for evidence storage")
+        home = Path(raw)
     if not home.is_dir() or home.is_symlink():
         raise P4Error("HERMES_HOME must be an existing real directory")
     out = home / "uvp-evidence"
@@ -39,9 +40,9 @@ def _receipts_dir() -> Path:
     return out
 
 
-def write_receipt(record: dict) -> Path:
+def write_receipt(record: dict, *, home: Path | None = None) -> Path:
     """Create a distinct record; never overwrite evidence from a prior run."""
-    directory = _receipts_dir()
+    directory = _receipts_dir(home)
     now = dt.datetime.now(dt.timezone.utc)
     name = "arxiv-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(5) + ".json"
     path = directory / name

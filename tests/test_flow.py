@@ -88,12 +88,16 @@ class NativeFlowTests(unittest.TestCase):
                 r=FLOW.run_url(ctx,'https://github.com/example/only-skill',work_root=t/'runs')
             self.assertEqual(r['status'],'VALIDATED_NOT_INSTALLED')
             self.assertFalse(r['installed'])
-            with patch.dict('os.environ', {'HERMES_HOME': str(t/'hermes-profile')}):
+            with patch.dict('os.environ', {'HERMES_HOME': str(t/'other-profile')}), patch.dict(
+                sys.modules, {'hermes_constants': SimpleNamespace(get_hermes_home=lambda: t/'hermes-profile')},
+            ):
                 explicit = FLOW.install_validated(r['run_id'], work_root=t/'runs')
             self.assertEqual(explicit['status'], 'INSTALLED_RESTART_REQUIRED')
             self.assertEqual(len(ctx.llm.calls),1)
             self.assertFalse(ctx.dispatches)
             self.assertTrue((Path(explicit['destination'])/'plugin.json').is_file())
+            self.assertEqual(Path(explicit['destination']).parent, t/'hermes-profile'/'plugins')
+            self.assertFalse((t/'other-profile').exists())
 
     def test_invalid_model_json_keeps_original_and_reports_partial_without_install(self):
         ctx = Ctx()

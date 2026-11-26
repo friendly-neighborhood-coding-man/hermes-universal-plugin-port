@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,9 +52,10 @@ class DefaultsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.env = patch.dict(os.environ, {"HERMES_HOME": self.tmp.name}, clear=False)
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        self.profile = SimpleNamespace(get_hermes_home=lambda: Path(self.tmp.name))
+        modules = patch.dict(sys.modules, {"hermes_constants": self.profile})
+        modules.start()
+        self.addCleanup(modules.stop)
         self.path = Path(self.tmp.name) / "uvp-data" / "p6-domain-defaults.json"
 
     def test_no_implicit_write_for_uninstalled_skills(self):
@@ -128,11 +130,20 @@ class DefaultsTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_missing_hermes_home_denied(self):
-        with patch.dict(os.environ, {"HERMES_HOME": ""}):
+        with patch.object(self.profile, "get_hermes_home", return_value=Path(self.tmp.name) / "missing"):
             h = Host(["make_default"] * 3)
             r = P6.propose_domain_defaults(h)
         self.assertEqual(r["status"], "DEFAULT_STORE_UNAVAILABLE")
         self.assertEqual(h.questions, [])
+
+    def test_defaults_follow_profile_despite_ambient_home(self):
+        other = Path(self.tmp.name) / "other-profile"
+        other.mkdir()
+        with patch.dict(os.environ, {"HERMES_HOME": str(other)}):
+            report = P6.propose_domain_defaults(Host(["make_default", "not_now", "not_now"]))
+        self.assertEqual(report["status"], "UPDATED")
+        self.assertTrue(self.path.is_file())
+        self.assertFalse((other / "uvp-data").exists())
 
     def test_router_invokes_safe_host_scoped_path(self):
         h = Host(["make_default", "keep_existing", "not_now"])

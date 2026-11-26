@@ -4,9 +4,8 @@ NOT a native Hermes arxiv SKILL.md execution, Direct Bridge or model tool.
 A slash-command handler may only execute after all independent gates:
   - manual, explicit command with request-specific exact SHA-256 digest,
   - exactly UVP_ENABLE_ARXIV_EXECUTION=1 set in this process,
-  - concrete cli/tui OR verified Hermes local slash source+session binding,
-    never generic local string alone (messaging, cron, desktop and acp denied),
-  - existing safe HERMES_HOME evidence location,
+  - concrete cli/tui from the public plugin context,
+  - existing safe evidence location in the active Hermes profile,
   - live operator ask_choice approval on the bound Hermes session.
 No approval or live transport available means *no* network request.
 """
@@ -41,39 +40,7 @@ def _result(status: str, request_sha256: str = "", *, executed: bool = False,
     return result
 
 
-
-def validate_host_local_context(*, source=None, platform=None,
-                                session_id="", session_key="") -> tuple[bool, str]:
-    """Check Hermes-provided slash-dispatch identity, not ambient cwd/env.
-
-    A generic "local" string is never by itself proof of a user-attached
-    session. Require Hermes's real SessionSource object, Platform.LOCAL,
-    both session identifiers and matching host-dispatch platform.
-
-    This is a trusted-host contract check, not a security boundary against
-    malicious in-process Python or a compromised Hermes gateway.
-    """
-    if platform != "local":
-        return False, "DISPATCH_PLATFORM_NOT_LOCAL"
-    if (not isinstance(session_id, str) or not session_id.strip()
-            or not isinstance(session_key, str) or not session_key.strip()):
-        return False, "SESSION_IDENTIFIERS_UNAVAILABLE"
-    try:
-        from gateway.config import Platform
-        from gateway.session import SessionSource
-    except (ImportError, AttributeError):
-        return False, "HERMES_SOURCE_TYPE_UNAVAILABLE"
-    if (not isinstance(source, SessionSource)
-            or source.platform is not Platform.LOCAL
-            or not isinstance(source.chat_id, str)
-            or not source.chat_id.strip()):
-        return False, "LOCAL_SOURCE_UNVERIFIED"
-    return True, "HOST_BOUND_LOCAL"
-
-
-def run_with_choice(ctx, arxiv_id: str, expected_digest: str, *,
-                    source=None, platform=None, session_id="",
-                    session_key="") -> dict:
+def run_with_choice(ctx, arxiv_id: str, expected_digest: str) -> dict:
     """Attempt at most one HTTP GET, never until a real host choice approves.
 
     The gate is designed to prevent accidental API calls in the ordinary
@@ -98,20 +65,16 @@ def run_with_choice(ctx, arxiv_id: str, expected_digest: str, *,
         surface = ctx.session_surface()
     except Exception:
         return _result("UNVERIFIED_SURFACE", plan["request_sha256"])
-    if surface not in ALLOWED_SURFACES:
-        if surface != "local":
-            return _result("LOCAL_CLI_OR_TUI_ONLY", plan["request_sha256"])
-        verified, _reason = validate_host_local_context(
-            source=source, platform=platform,
-            session_id=session_id, session_key=session_key,
-        )
-        if not verified:
-            return _result("LOCAL_CONTEXT_UNVERIFIED", plan["request_sha256"])
+    if not isinstance(surface, str) or surface not in ALLOWED_SURFACES:
+        return _result("LOCAL_CLI_OR_TUI_ONLY", plan["request_sha256"])
 
     # Verify receipt destination *before* asking the operator / sending data.
     try:
-        evidence._receipts_dir()
-    except (p4.P4Error, OSError, UnicodeError, ValueError):
+        from hermes_constants import get_hermes_home
+
+        home = get_hermes_home()
+        evidence._receipts_dir(home)
+    except (ImportError, p4.P4Error, OSError, UnicodeError, ValueError):
         return _result("EVIDENCE_STORE_UNAVAILABLE", plan["request_sha256"])
 
     question = (
@@ -155,7 +118,7 @@ def run_with_choice(ctx, arxiv_id: str, expected_digest: str, *,
         receipt.update(error_type="UnexpectedError", error="Adapter failed")
 
     try:
-        path = evidence.write_receipt(receipt)
+        path = evidence.write_receipt(receipt, home=home)
     except Exception:
         # Network was already attempted. Failure writing local evidence MUST
         # NOT be reported as a non-execution or safe retry condition.

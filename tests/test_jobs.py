@@ -1,13 +1,13 @@
 """Asynchronous orchestration, cancellation, resume, safe local install tests."""
 import importlib.util
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -93,7 +93,9 @@ class JobTests(unittest.TestCase):
             self.assertFalse(second['installed'])
 
     def test_local_installer_does_not_overwrite_and_does_not_execute(self):
-        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {'HERMES_HOME':td}):
+        with tempfile.TemporaryDirectory() as td, patch.dict(sys.modules, {
+            'hermes_constants': SimpleNamespace(get_hermes_home=lambda: Path(td)),
+        }):
             pkg=Path(td)/'source';pkg.mkdir();(pkg/'plugin.json').write_text('{"name":"valid"}')
             result=FLOW._install_local_portable(pkg,'valid')
             self.assertEqual(result['status'],'INSTALLED_RESTART_REQUIRED')

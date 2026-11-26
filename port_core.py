@@ -348,6 +348,9 @@ def stage(source:str, output_root:str, *, approved:bool=False, run_foreign_code:
     plan=analyze(source)
     if plan["blockers"]:
         raise PortError("Static blockers: "+"; ".join(plan["blockers"]))
+    if plan["profile"] == "openclaw" and run_foreign_code is not True:
+        raise PortError("OpenClaw inspection requires separate operator consent via "
+                        "/universal-port inspect-openclaw or the standalone --execute-foreign flag")
     if plan["issues"] and not allow_partial and plan["profile"] != "openclaw":
         raise PortError("Non-portable components found. Require explicit allow_partial after review: "+"; ".join(plan["issues"]))
     root=Path(plan["source"])
@@ -366,8 +369,6 @@ def stage(source:str, output_root:str, *, approved:bool=False, run_foreign_code:
         out=Path(tmp)/product
         out.mkdir()
         if plan["profile"]=="openclaw":
-            if run_foreign_code is not True:
-                raise PortError("OpenClaw native tool needs separate explicit code-execution permission (run_foreign_code=true)")
             report=stage_openclaw(root,out,product,plan,allow_partial)
         else:
             report=stage_portable(root,out,product,plan,allow_partial)
@@ -596,11 +597,10 @@ def _fetch_sparse_subdir(owner: str, repo: str, commit: str, subdir: str, folder
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
 
-def fetch_github(repo_url: str, download_root: str, *, approved:bool=False) -> dict:
-    if approved is not True:raise PortError('Explicit user-approved GitHub source request required')
+def parse_github_url(repo_url: str) -> tuple[str, str, str | None, str]:
     from urllib.parse import urlsplit
-    from zipfile import ZipFile, BadZipFile
-    from io import BytesIO
+    if not isinstance(repo_url, str) or any(char.isspace() or ord(char) < 32 for char in repo_url):
+        raise PortError('Provide one valid HTTPS GitHub repository URL')
     url=urlsplit(repo_url)
     if url.scheme!='https' or url.hostname not in {'github.com','www.github.com'} or url.username or url.password or url.query or url.fragment:
         raise PortError('Only public github.com HTTPS repository URLs supported')
@@ -615,6 +615,14 @@ def fetch_github(repo_url: str, download_root: str, *, approved:bool=False) -> d
         selector=parts[3];subdir='/'.join(parts[4:])
     else:
         raise PortError('Use repo root URL or /tree/<branch-or-40-character-commit>/<subdirectory>')
+    return owner, repo, selector, subdir
+
+
+def fetch_github(repo_url: str, download_root: str, *, approved:bool=False) -> dict:
+    if approved is not True:raise PortError('Explicit user-approved GitHub source request required')
+    from zipfile import ZipFile, BadZipFile
+    from io import BytesIO
+    owner, repo, selector, subdir = parse_github_url(repo_url)
     if selector is None:
         meta=_github_json(f'https://api.github.com/repos/{owner}/{repo}')
         selector=meta.get('default_branch')

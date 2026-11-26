@@ -19,7 +19,7 @@ import uuid
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
-from .port_core import PortError, analyze, fetch_github, stage
+from .port_core import PortError, analyze, fetch_github, openclaw_entry, parse_github_url, stage
 from .adaptive_chunks import (PATCH_SCHEMA, choose_limit, split_markdown, validate_edits, read_progress, digest)
 from .host_capabilities import MODEL_GUIDANCE, audit as audit_host_semantics, compile_skill_invocations, preserve_agent_references, host_profile
 from .equivalence_router import load_registry, classify as classify_cost_route, direct_rewrite
@@ -76,10 +76,10 @@ def _work_root() -> Path:
     # passes static tests outside a Hermes installation.
     try:
         from plugins.plugin_storage import plugin_data_dir
-        return Path(plugin_data_dir('universal-plugin-port')) / 'runs'
     except ImportError:
-        home = Path(os.environ.get('HERMES_HOME', str(Path.home() / '.hermes')))
-        return home / 'plugin-data' / 'universal-plugin-port' / 'runs'
+        from hermes_constants import get_hermes_home
+        return get_hermes_home() / 'plugin-data' / 'universal-plugin-port' / 'runs'
+    return plugin_data_dir('universal-plugin-port') / 'runs'
 
 
 def _save_json(path: Path, data: dict) -> None:
@@ -476,8 +476,9 @@ def _install_local_portable(package: Path, name: str) -> dict:
                 'reason': 'Automatic local installation is restricted to portable-only packages'}
     if any(path.is_symlink() for path in package.rglob('*')):
         return {'status':'INSTALL_BLOCKED', 'reason':'Symlinks not accepted in generated package'}
-    home = Path(os.environ.get('HERMES_HOME', str(Path.home() / '.hermes')))
-    plugin_root = home / 'plugins'
+    from hermes_constants import get_hermes_home
+
+    plugin_root = get_hermes_home() / 'plugins'
     plugin_root.mkdir(parents=True, exist_ok=True)
     slug = 'ported-' + _slug(name)
     destination = plugin_root / slug
@@ -563,7 +564,8 @@ def run_url(ctx, url: str, *, work_root: Path | None = None, do_install: bool = 
             return report
         if plan['profile'] == 'openclaw':
             report.update(status='FOREIGN_RUNTIME_APPROVAL_REQUIRED',
-                          reason='OpenClaw inspection executes third-party JS; requires separate execution consent and sandbox. No code run.')
+                          reason=f'To review and approve unsandboxed OpenClaw inspection, use '
+                                 f'/universal-port inspect-openclaw {run_id}. No code run.')
             return report
         # Portable source can be staged safely; allow_partial lets us *show*
         # a partial candidate, not silently install it.
@@ -853,14 +855,14 @@ MAX_EVIDENCE_FILES = 64
 MAX_EVIDENCE_BYTES = 64_000
 
 
-def _checked_run_paths(run_id: str, *, work_root=None):
-    """Shared identity/location/fingerprint guards for v0.4.0 offline commands."""
+def _checked_run_source(run_id: str, *, work_root=None):
+    """Check the run identity, source location and recorded fingerprint."""
     report = _read_run(run_id, work_root=work_root)
     with _ACTIVE_LOCK:
         if run_id in _ACTIVE_JOBS:
             raise PortError('Run is still active')
-    if not report.get('stage') or not report.get('analysis') or not report.get('fetch'):
-        raise PortError('Run has no complete source/stage')
+    if not report.get('analysis') or not report.get('fetch'):
+        raise PortError('Run has no complete source')
     run_dir = Path(report['run_dir']).resolve()
     expected = ((Path(work_root) if work_root is not None else _work_root()) / run_id).resolve()
     if run_dir != expected:
@@ -872,6 +874,43 @@ def _checked_run_paths(run_id: str, *, work_root=None):
     if plan.get('fingerprint_sha256') != report['analysis'].get('fingerprint_sha256'):
         raise PortError('Source fingerprint differs from original run; refused')
     return report, run_dir, source, plan
+
+
+def _checked_run_paths(run_id: str, *, work_root=None):
+    result = _checked_run_source(run_id, work_root=work_root)
+    if not result[0].get('stage'):
+        raise PortError('Run has no complete stage')
+    return result
+
+
+def _inspect_openclaw(ctx, run_id: str) -> dict:
+    report, run_dir, source, plan = _checked_run_source(run_id)
+    if report['status'] != 'FOREIGN_RUNTIME_APPROVAL_REQUIRED' or plan['profile'] != 'openclaw':
+        raise PortError('This run is not awaiting OpenClaw inspection')
+    owner, repo, _, _ = parse_github_url(report['url'])
+    commit = report['fetch']['commit_sha']
+    entry = openclaw_entry(source.resolve())
+    if not re.fullmatch(r'[0-9a-fA-F]{40}', commit) or entry is None:
+        raise PortError('Missing pinned commit or OpenClaw entry file')
+    entry_name = json.dumps(entry.relative_to(source.resolve()).as_posix())
+    try:
+        choice = ctx.ask_choice(
+            f'Run unsandboxed third-party JavaScript from {owner}/{repo} at {commit}? '
+            f'Entry file: {entry_name}. This stages an adapter and does not install it.',
+            [{'value': 'deny', 'label': 'Do not run JavaScript'},
+             {'value': 'approve', 'label': 'Run JavaScript and stage adapter'}],
+        )
+    except Exception:
+        choice = None
+    if choice != 'approve':
+        raise PortError('OpenClaw inspection requires fresh interactive approval')
+    current_report, current_run_dir, current_source, current_plan = _checked_run_source(run_id)
+    if (report, run_dir, source, plan) != (current_report, current_run_dir, current_source, current_plan):
+        raise PortError('OpenClaw run changed while awaiting approval')
+    output = run_dir / 'staged'
+    if output.resolve() != output:
+        raise PortError('OpenClaw staging directory is linked')
+    return stage(str(source), str(output), approved=True, run_foreign_code=True)
 
 
 def _load_runtime_evidence(run_dir: Path) -> list[dict]:
@@ -1034,6 +1073,7 @@ def command(ctx, raw_args: str) -> str:
                 '/universal-port audit <run_id> (static host capability analysis, no model calls)\n'
                 '/universal-port route <run_id> (cost tiers + trusted mapping registry, no model calls)\n'
                 '/universal-port inspect <run_id> (capability loss + understanding snapshot, offline)\n'
+                '/universal-port inspect-openclaw <run_id> (unsandboxed JavaScript, requires fresh approval)\n'
                 '/universal-port compare <old_run_id> <new_run_id> (static update diff)\n'
                 '/universal-port repair <run_id> (v0.4: native slash-command adapters + Capability Passport, offline)\n'
                 '/universal-port passport <run_id> (v0.4: Olympian Workshop view of the latest repair)\n'
@@ -1052,6 +1092,8 @@ def command(ctx, raw_args: str) -> str:
             return handle_bridge(ctx, raw)
         if len(parts)==2 and parts[0]=='status':
             return json.dumps(_public_status(_read_run(parts[1])),ensure_ascii=False,indent=2)
+        if len(parts)==2 and parts[0]=='inspect-openclaw':
+            return json.dumps(_inspect_openclaw(ctx, parts[1]), ensure_ascii=False, indent=2)
         if len(parts)==2 and parts[0]=='audit':
             return json.dumps(audit_existing_run(parts[1]), ensure_ascii=False, indent=2)
         if len(parts)==2 and parts[0]=='route':

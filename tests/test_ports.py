@@ -69,7 +69,7 @@ class PortTests(unittest.TestCase):
         self.assertTrue((p/'skills/check/SKILL.md').is_file())
 
     def test_openclaw_requires_extra_exec_consent(self):
-        with self.assertRaisesRegex(PortError,'run_foreign_code=true'):
+        with self.assertRaisesRegex(PortError,'separate operator consent'):
             stage(str(self.examples/'openclaw-sample'),str(self.dest),approved=True)
         self.assertFalse(self.dest.exists() and list(self.dest.iterdir()))
 

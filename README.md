@@ -2,9 +2,15 @@
 
 **Bring a Claude/Cowork Skill package into Hermes Agent, and see exactly what works, what breaks, and why.**
 
-Hermes Universal Port (UVP) is an experimental, standalone open-source tool for Hermes Agent. It stages a pinned foreign package without running it, and reports every capability Hermes cannot honour. It then applies only deterministic, hash-recorded adaptations and checks the result in a real, disposable Hermes home. It can roll the whole thing back.
+Hermes Universal Port (UVP) is an experimental, standalone open-source tool for Hermes Agent. It stages pinned portable packages without running their code and reports capabilities Hermes cannot honour. The guided workflow applies deterministic, hash-recorded adaptations, checks the result in a disposable Hermes home, and supports rollback.
 
 > Independent community project; not an official Hermes / Nous Research or Anthropic component. Use a disposable Hermes home only; a disposable `HERMES_HOME` is **not** an OS sandbox.
+
+### Hermes tools and approval
+
+- `port_probe` statically inspects a local source. `port_fetch` asks for a fresh Hermes `ctx.ask_choice()` approval for the requested GitHub URL before any network access. It fails closed when Hermes cannot prompt, including unattended runs. On hosts that offer the picker only to slash commands, run `/universal-port <GitHub URL>` yourself to fetch and stage the source. That command can also make model calls to adapt portable commands.
+- `port_fetch` and `port_stage` write under `plugin_data_dir('universal-plugin-port')` in the active profile. To install a validated portable package from a slash-command run, use `/universal-port install <run_id> --confirm`.
+- `port_stage` does not execute foreign JavaScript. In Hermes, OpenClaw JavaScript inspection is available only through `/universal-port inspect-openclaw <run_id>` after a GitHub slash-command run reports `FOREIGN_RUNTIME_APPROVAL_REQUIRED`. Hermes asks for fresh approval naming the repository, pinned commit, and entry file. Node executes the entry file on the host without sandboxing and stages a reviewable adapter.
 
 ## What it shows in one minute
 
@@ -138,7 +144,7 @@ See [P6 operator runbook](docs/P6_OPERATOR_RUNBOOK.md) and [acceptance contract]
 
 **P4 proof-of-concept:** `/uvp --arxiv-plan <versioned-id>` builds a no-network plan. The standalone `uvp_arxiv_cli.py` requires a separate interactive, exact-request human confirmation to attempt a single pinned arXiv API GET and write a receipt. It is a UVP-owned bounded adapter, **not** execution of Hermes's `arxiv` SKILL.md. [P4 design and safety](docs/P4_ARXIV_BOUNDED_LOOKUP.md).
 
-**P5 (v0.5.6 host binding, pending tests):** a direct user-typed Hermes `/uvp --arxiv-execute <id> <exact-request-sha256>` can access the same **UVP-owned** bounded adapter only after explicit process opt-in, verified local host slash context (concrete `cli`/`tui` or actual Hermes `SessionSource(LOCAL)` plus nonempty bound session ID/key and generic `local` dispatch), and fresh Hermes `ask_choice` approval. `/uvp --surface` reports only boolean presence and sanitized host binding status; **generic `local` alone grants no execution**. Other channels and the model-visible `uvp_route` stay non-executing. [P5 v0.5.6 protocol](docs/P5_HOST_BOUND_V056.md).
+**P5 Hermes slash command.** A user can run `/uvp --arxiv-execute <id> <exact-request-sha256>` after enabling the bounded arXiv lookup for the process. Execution requires a concrete `cli` or `tui` surface from `ctx.session_surface()` and fresh Hermes `ask_choice` approval. `/uvp --surface` reports sanitized surface information. The model-visible `uvp_route` previews only.
 
 **Not yet supported:**
 - automatic conversion of arbitrary cross-agent plugins (only the pinned P6 pilot is demonstrated);

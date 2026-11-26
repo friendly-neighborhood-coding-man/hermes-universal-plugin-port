@@ -14,7 +14,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .uvp_arxiv_p5 import validate_host_local_context
+from .uvp_arxiv_p5 import ALLOWED_SURFACES
 from .uvp_discovery import parse_skills_list
 from .uvp_routing import RoutingError
 
@@ -50,26 +50,19 @@ def _result(status: str, *, choices=None, changed=0, defaults=None):
     }
 
 
-def _check_local(ctx, *, source=None, platform=None, session_id="", session_key=""):
+def _check_local(ctx):
     try:
-        surface = ctx.session_surface()
+        return ctx.session_surface() in ALLOWED_SURFACES
     except Exception:
         return False
-    if surface in {"cli", "tui"}:
-        return True
-    if surface != "local":
-        return False
-    verified, _ = validate_host_local_context(
-        source=source, platform=platform,
-        session_id=session_id, session_key=session_key)
-    return verified
 
 
 def _home():
-    value = os.environ.get("HERMES_HOME", "")
-    if not value:
-        raise DefaultsError("HERMES_HOME must be explicitly set")
-    root = Path(value)
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError as exc:
+        raise DefaultsError("Hermes profile API unavailable") from exc
+    root = get_hermes_home()
     if root.is_symlink() or not root.is_dir():
         raise DefaultsError("Hermes home unavailable or linked")
     if (root / "uvp-data").is_symlink():
@@ -153,9 +146,8 @@ def _ask(ctx, domain: str, skill: str, previous: str | None):
         return None
 
 
-def propose_domain_defaults(ctx, *, source=None, platform=None, session_id="", session_key=""):
-    if not _check_local(ctx, source=source, platform=platform,
-                        session_id=session_id, session_key=session_key):
+def propose_domain_defaults(ctx):
+    if not _check_local(ctx):
         return _result("LOCAL_SESSION_REQUIRED")
     try:
         observed = parse_skills_list(ctx.dispatch_tool("skills_list", {}))
@@ -203,9 +195,8 @@ def propose_domain_defaults(ctx, *, source=None, platform=None, session_id="", s
     return _result("UPDATED", choices=choices, changed=n, defaults=proposed)
 
 
-def undo_last_defaults(ctx, *, source=None, platform=None, session_id="", session_key=""):
-    if not _check_local(ctx, source=source, platform=platform,
-                        session_id=session_id, session_key=session_key):
+def undo_last_defaults(ctx):
+    if not _check_local(ctx):
         return _result("LOCAL_SESSION_REQUIRED")
     try:
         path = _home()
