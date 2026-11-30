@@ -7,3 +7,8 @@ provides_tools:
   - port_fetch
   - port_stage
   - uvp_route
+config_schema:
+  arxiv_enabled:
+    type: boolean
+    default: false
+    description: Permit the local arXiv lookup command to ask for fresh approval for one request.

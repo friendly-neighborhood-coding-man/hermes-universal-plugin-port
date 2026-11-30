@@ -13,7 +13,7 @@ SPEC = importlib.util.spec_from_file_location(
 PKG = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = PKG
 SPEC.loader.exec_module(PKG)
-from uvp_p69_test_pkg import safebox as SB
+from uvp_p69_test_pkg.tests.experimental import safebox as SB
 from uvp_p69_test_pkg import skill_continuity as SC
 from uvp_p69_test_pkg.port_core import PortError
 

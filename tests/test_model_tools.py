@@ -44,6 +44,7 @@ class ModelToolTests(unittest.TestCase):
         self.storage.mkdir(parents=True)
         self.plugin_data_dir = Mock(return_value=self.storage)
         modules = patch.dict(sys.modules, {
+            'hermes_constants': SimpleNamespace(get_hermes_home=lambda: self.home),
             'plugins.plugin_storage': SimpleNamespace(plugin_data_dir=self.plugin_data_dir),
         })
         modules.start()
@@ -94,7 +95,7 @@ class ModelToolTests(unittest.TestCase):
             self.assertFalse(self.host.call_tool('port_fetch', url=self.url, output_dir=plugin_root)['ok'])
             self.assertFalse(self.host.call_tool(
                 'port_stage', source=str(ROOT / 'examples' / 'codex-sample'),
-                output_dir=plugin_root, approved=True,
+                output_dir=plugin_root,
             )['ok'])
         fetch.assert_not_called()
         stage.assert_not_called()
@@ -111,7 +112,9 @@ class ModelToolTests(unittest.TestCase):
         self.host.ask_choice.return_value = 'approve'
         with patch.object(PKG, 'fetch_github') as fetch, patch.object(PKG, 'stage') as stage:
             self.assertFalse(self.host.call_tool('port_fetch', url=self.url)['ok'])
-            self.assertFalse(self.host.call_tool('port_stage', source=str(ROOT), approved=True)['ok'])
+            self.assertFalse(self.host.call_tool(
+                'port_stage', source=str(ROOT / 'examples' / 'codex-sample'), allow_partial=True,
+            )['ok'])
         fetch.assert_not_called()
         stage.assert_not_called()
         self.plugin_data_dir.return_value = self.storage / 'sources'
@@ -120,11 +123,54 @@ class ModelToolTests(unittest.TestCase):
         fetch.assert_not_called()
 
     def test_portable_stage_remains_available_only_in_profile_storage(self):
+        self.host.ask_choice.return_value = 'approve'
         result = self.host.call_tool('port_stage', source=str(ROOT / 'examples' / 'codex-sample'),
-                                     approved=True, allow_partial=True)
+                                     allow_partial=True)
         self.assertTrue(result['ok'], result)
         self.assertEqual(Path(result['staged_path']).parent, self.storage / 'staged')
         self.assertFalse((self.home / 'plugins').exists())
+        question = self.host.ask_choice.call_args.args[0]
+        self.assertIn(json.dumps(str(ROOT / 'examples' / 'codex-sample')), question)
+        self.assertIn('Unsupported components:', question)
+
+    def test_stage_model_cannot_authorize_its_own_request(self):
+        args = {'source': str(ROOT / 'examples' / 'codex-sample'), 'allow_partial': True}
+        with patch.object(PKG, 'stage') as stage:
+            self.host.ask_choice.return_value = 'approve'
+            self.assertFalse(self.host.call_tool('port_stage', approved=True, **args)['ok'])
+            self.host.ask_choice.assert_not_called()
+            for response in (None, 'deny', '', 'cancel', True, {'choice': 'approve'}):
+                with self.subTest(response=response):
+                    self.host.ask_choice.return_value = response
+                    self.assertFalse(self.host.call_tool('port_stage', **args)['ok'])
+            self.host.ask_choice.side_effect = TimeoutError()
+            self.assertFalse(self.host.call_tool('port_stage', **args)['ok'])
+            del self.host.ask_choice
+            self.assertFalse(self.host.call_tool('port_stage', **args)['ok'])
+            stage.assert_not_called()
+        self.plugin_data_dir.assert_not_called()
+        self.assertFalse((self.storage / 'staged').exists())
+
+    def test_source_changed_while_asking_for_approval_is_not_staged(self):
+        source = self.home / 'portable-source'
+        shutil.copytree(ROOT / 'examples' / 'codex-sample', source)
+
+        def approve(*_):
+            (source / 'after-approval-prompt.txt').write_text('new source content', encoding='utf-8')
+            return 'approve'
+
+        self.host.ask_choice.side_effect = approve
+        result = self.host.call_tool('port_stage', source=str(source), allow_partial=True)
+        self.assertFalse(result['ok'], result)
+        self.assertIn('source changed', result['error'])
+        self.assertFalse((self.storage / 'staged').exists())
+
+    def test_network_share_source_is_refused_before_probe_or_approval(self):
+        with patch.object(PKG, 'analyze') as analyze:
+            for source in (r'\\\\example.invalid\share\plugin', '//example.invalid/share/plugin'):
+                self.assertFalse(self.host.call_tool('port_stage', source=source)['ok'])
+            analyze.assert_not_called()
+        self.host.ask_choice.assert_not_called()
 
     def test_openclaw_never_reaches_node_through_model_tool(self):
         source = str(ROOT / 'examples' / 'openclaw-sample')
@@ -132,7 +178,7 @@ class ModelToolTests(unittest.TestCase):
         with patch.object(CORE, 'invoke_node') as node:
             for args in ({}, {'run_foreign_code': True}):
                 with self.subTest(args=args):
-                    result = self.host.call_tool('port_stage', source=source, approved=True,
+                    result = self.host.call_tool('port_stage', source=source,
                                                  allow_partial=True, **args)
                     self.assertFalse(result['ok'])
         node.assert_not_called()
@@ -141,7 +187,7 @@ class ModelToolTests(unittest.TestCase):
         fetch_fields = self.host.tools['port_fetch']['schema']['parameters']['properties']
         stage_fields = self.host.tools['port_stage']['schema']['parameters']['properties']
         self.assertEqual(set(fetch_fields), {'url'})
-        self.assertEqual(set(stage_fields), {'source', 'approved', 'allow_partial'})
+        self.assertEqual(set(stage_fields), {'source', 'allow_partial'})
 
     def test_slash_inspection_requires_fresh_choice_bound_to_pinned_source(self):
         root = self.storage / 'runs'

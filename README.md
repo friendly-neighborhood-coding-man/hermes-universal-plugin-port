@@ -9,8 +9,14 @@ Hermes Universal Port (UVP) is an experimental, standalone open-source tool for 
 ### Hermes tools and approval
 
 - `port_probe` statically inspects a local source. `port_fetch` asks for a fresh Hermes `ctx.ask_choice()` approval for the requested GitHub URL before any network access. It fails closed when Hermes cannot prompt, including unattended runs. On hosts that offer the picker only to slash commands, run `/universal-port <GitHub URL>` yourself to fetch and stage the source. That command can also make model calls to adapt portable commands.
-- `port_fetch` and `port_stage` write under `plugin_data_dir('universal-plugin-port')` in the active profile. To install a validated portable package from a slash-command run, use `/universal-port install <run_id> --confirm`.
+- `port_stage` asks for fresh approval for the exact local source and lists unsupported components when a partial stage is requested. If the host cannot prompt from a tool call, use the [guided operator workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo) for local sources. Both tools write under the active profile's plugin data. To install a validated portable package from a slash-command run, use `/universal-port install <run_id> --confirm`.
 - `port_stage` does not execute foreign JavaScript. In Hermes, OpenClaw JavaScript inspection is available only through `/universal-port inspect-openclaw <run_id>` after a GitHub slash-command run reports `FOREIGN_RUNTIME_APPROVAL_REQUIRED`. Hermes asks for fresh approval naming the repository, pinned commit, and entry file. Node executes the entry file on the host without sandboxing and stages a reviewable adapter.
+
+### Profile settings and stored data
+
+The Hermes arXiv slash command is disabled by default. To let it ask for approval in an attached local CLI or TUI, set `plugins.entries.universal-plugin-port.settings.arxiv_enabled` to the YAML boolean `true` in that profile's `config.yaml`. Each request still needs its exact digest and fresh Hermes approval. The former process-wide environment setting has no effect.
+
+New domain preferences and arXiv receipts are stored under the active profile's `plugin-data/universal-plugin-port/uvp-data/` and `plugin-data/universal-plugin-port/uvp-evidence/`. If the new preferences file is absent, UVP reads existing preferences in `uvp-data/` and writes a new file only after an approved change. The original preferences and receipts remain at their original paths. UVP leaves existing receipts in place and does not import them into the new directory.
 
 ## What it shows in one minute
 
@@ -106,7 +112,7 @@ The pinned foreign target is Anthropic's Claude/Cowork product-management packag
 | Status | Features |
 |---|---|
 | **IMPLEMENTED** (tested; on by default where applicable) | Inert pinned staging with byte-preserved originals; unsupported-capability reporting (`SKILLS_ONLY_PARTIAL`); deterministic compatibility engine (`compat_engine.py`) with registry evidence pins; candidate promotion gate + rejected-candidate ledger; P6.10 namespace isolation runner for **UVP-owned workloads** in a disposable WSL distro; P6.12 install / update / rollback / removal for disposable homes (`install_ops.py`, exercised with the real Hermes CLI); P6.13 guided CLI (`uvp_guided.py`) and deterministic package adaptation (`adapt_package.py`: R-C001 usage lines, RES-LOCAL-1 resource localization) |
-| **EXPERIMENTAL** (tested as library, callbacks or a TEST-ONLY harness; not registered by `register()`) | P6.7 semantic review loop (deterministic evaluator; LLM NLI evaluator: one bounded paid run, diagnostic only); P6.8/P6.12 authenticated Skill-continuity handoff (`skill_continuity.py`); P6.9 Safebox (`safebox.py`, **POLICY_ONLY / NOT_ISOLATED**, 3 confirmed bypasses); P6.12 Safebox-gated isolated task (`isolated_task.py`, **LIMITED_WORKLOAD_ISOLATION**); P6.11 routing + digest-validated lazy loading (`lazy_routing.py`) |
+| **EXPERIMENTAL** (tested as library, callbacks or a TEST-ONLY harness; not registered by `register()`) | P6.7 semantic review loop (deterministic evaluator; LLM NLI evaluator: one bounded paid run, diagnostic only); P6.8/P6.12 authenticated Skill-continuity handoff (`skill_continuity.py`); P6.9 Safebox (**POLICY_ONLY / NOT_ISOLATED**, 3 confirmed bypasses) and P6.12 isolated task (**LIMITED_WORKLOAD_ISOLATION**) under [the test-only experiments](tests/experimental/); P6.11 routing + digest-validated lazy loading (`lazy_routing.py`) |
 | **NOT_VERIFIED** | Cross-host semantic equivalence; a live delegated child under continuity or Safebox; OS isolation of the LLM, Hermes or Skill instruction delivery; billed-token cost savings (no offline tokenizer); GitHub-hosted CI on Python 3.13 |
 | **ROADMAP** | Connector/OAuth porting; hooks/agents/commands porting; interactive E2E and a Claude-side baseline; automatic multi-Skill orchestration; general cross-agent migration |
 

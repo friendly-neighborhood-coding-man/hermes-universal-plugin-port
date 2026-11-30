@@ -23,16 +23,20 @@ from uvp_p5_test_pkg import uvp_arxiv_cli as EVIDENCE
 
 
 class FakeContext:
-    def __init__(self, *, surface="cli", choice="deny", fail_choice=False):
+    def __init__(self, *, surface="cli", choice="deny", fail_choice=False, enabled=True):
         self.surface = surface
         self.choice = choice
         self.fail_choice = fail_choice
+        self.config = {P5.CONFIG_ENABLE: enabled}
         self.asked = []
         self.commands = {}
         self.tools = []
 
     def session_surface(self):
         return self.surface
+
+    def get_config(self, key, default=None):
+        return self.config.get(key, default)
 
     def ask_choice(self, question, choices):
         self.asked.append((question, choices))
@@ -53,13 +57,16 @@ class P5Tests(unittest.TestCase):
         self.ctx = FakeContext()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.env = patch.dict(os.environ, {
-            P5.ENV_ENABLE: "1",
-        })
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        self.profile = Path(self.tmp.name).resolve()
+
+        def plugin_data_dir(name):
+            path = self.profile / "plugin-data" / name
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
         modules = patch.dict(sys.modules, {
-            "hermes_constants": SimpleNamespace(get_hermes_home=lambda: Path(self.tmp.name)),
+            "hermes_constants": SimpleNamespace(get_hermes_home=lambda: self.profile),
+            "plugins.plugin_storage": SimpleNamespace(plugin_data_dir=plugin_data_dir),
         })
         modules.start()
         self.addCleanup(modules.stop)
@@ -68,7 +75,7 @@ class P5Tests(unittest.TestCase):
         return patch.object(EVIDENCE, "_receipts_dir", return_value=Path(self.tmp.name))
 
     def test_inactive_by_default(self):
-        os.environ.pop(P5.ENV_ENABLE)
+        self.ctx.config.clear()
         with patch.object(P4, "fetch_once", side_effect=AssertionError("network!")):
             result = P5.run_with_choice(self.ctx, self.plan["arxiv_id"], self.plan["request_sha256"])
         self.assertEqual(result["status"], "DISABLED_BY_DEFAULT")
@@ -104,8 +111,7 @@ class P5Tests(unittest.TestCase):
 
 
     def test_tui_without_enable_flag_is_disabled_not_surface_rejected(self):
-        os.environ[P5.ENV_ENABLE] = "0"
-        ctx = FakeContext(surface="tui", choice="approve")
+        ctx = FakeContext(surface="tui", choice="approve", enabled=False)
         with patch.object(P4, "fetch_once", side_effect=AssertionError("network!")):
             report = P5.run_with_choice(ctx, self.plan["arxiv_id"], self.plan["request_sha256"])
         self.assertEqual(report["status"], "DISABLED_BY_DEFAULT")
@@ -113,8 +119,7 @@ class P5Tests(unittest.TestCase):
         self.assertEqual(ctx.asked, [])
 
     def test_telegram_without_enable_flag_is_also_disabled(self):
-        os.environ[P5.ENV_ENABLE] = "0"
-        ctx = FakeContext(surface="telegram", choice="approve")
+        ctx = FakeContext(surface="telegram", choice="approve", enabled=False)
         with patch.object(P4, "fetch_once", side_effect=AssertionError("network!")):
             report = P5.run_with_choice(ctx, self.plan["arxiv_id"], self.plan["request_sha256"])
         self.assertEqual(report["status"], "DISABLED_BY_DEFAULT")
@@ -196,8 +201,9 @@ class P5Tests(unittest.TestCase):
         def fake_fetch(plan):
             calls.append(plan)
             return {"arxiv_id": plan["arxiv_id"], "title": "fixture"}, "1" * 64
-        def record(receipt, *, home):
-            self.assertEqual(home, Path(self.tmp.name))
+        def record(receipt, *, home, expected_directory):
+            self.assertEqual(home, self.profile)
+            self.assertEqual(expected_directory, Path(self.tmp.name))
             records.append(receipt)
             return Path(self.tmp.name) / "fixture.json"
         with self.fake_store(), patch.object(P4, "fetch_once", side_effect=fake_fetch), \
@@ -234,8 +240,7 @@ class P5Tests(unittest.TestCase):
 
 
     def test_surface_diagnostic_reports_local_tui_without_any_network(self):
-        os.environ[P5.ENV_ENABLE] = "0"
-        ctx = FakeContext(surface="tui", choice="approve")
+        ctx = FakeContext(surface="tui", choice="approve", enabled=False)
         PKG.register(ctx)
         with patch.object(P4, "fetch_once", side_effect=AssertionError("network!")):
             raw = ctx.commands["uvp"]("--surface")
@@ -315,18 +320,50 @@ class P5Tests(unittest.TestCase):
         profile = Path(self.tmp.name)
         other = profile / "other-profile"
         other.mkdir()
+        legacy = profile / "uvp-evidence"
+        legacy.mkdir()
+        (legacy / "historical.json").write_bytes(b"original receipt")
         ctx = FakeContext(surface="cli", choice="approve")
         with patch.dict(os.environ, {"HERMES_HOME": str(other)}), patch.object(
             P4, "fetch_once", return_value=({"arxiv_id": self.plan["arxiv_id"]}, "0" * 64),
         ):
             report = P5.run_with_choice(ctx, self.plan["arxiv_id"], self.plan["request_sha256"])
         self.assertEqual(report["status"], "SUCCEEDED")
-        self.assertEqual(Path(report["evidence_path"]).parent, profile / "uvp-evidence")
+        self.assertEqual(Path(report["evidence_path"]).parent, profile / "plugin-data" / "universal-plugin-port" / "uvp-evidence")
         self.assertFalse((other / "uvp-evidence").exists())
+        self.assertFalse((other / "plugin-data").exists())
+        self.assertEqual(list(legacy.iterdir()), [legacy / "historical.json"])
+        self.assertEqual((legacy / "historical.json").read_bytes(), b"original receipt")
+
+    def test_process_opt_in_and_non_boolean_profile_config_do_not_enable(self):
+        with patch.dict(os.environ, {"UVP_ENABLE_ARXIV_EXECUTION": "1"}), \
+             patch.object(P4, "fetch_once") as fetch:
+            for value in (False, None, "true", 1, [True], {"enabled": True}):
+                with self.subTest(value=value):
+                    ctx = FakeContext(choice="approve", enabled=value)
+                    report = P5.run_with_choice(ctx, self.plan["arxiv_id"], self.plan["request_sha256"])
+                    self.assertEqual(report["status"], "DISABLED_BY_DEFAULT")
+                    self.assertEqual(ctx.asked, [])
+            fetch.assert_not_called()
+
+    def test_profile_switch_during_approval_is_refused(self):
+        other = self.profile / "other-profile"
+        other.mkdir()
+        ctx = FakeContext(choice="approve")
+
+        def switch_profile(*args):
+            self.profile = other
+            return "approve"
+
+        ctx.ask_choice = switch_profile
+        with patch.object(P4, "fetch_once") as fetch:
+            report = P5.run_with_choice(ctx, self.plan["arxiv_id"], self.plan["request_sha256"])
+        self.assertEqual(report["status"], "PROFILE_OR_OPT_IN_CHANGED")
+        fetch.assert_not_called()
 
     def test_hermes_command_defaults_to_disabled(self):
-        os.environ.pop(P5.ENV_ENABLE)
-        ctx = FakeContext(choice="approve")
+        ctx = FakeContext(choice="approve", enabled=False)
+        ctx.config.clear()
         PKG.register(ctx)
         self.assertEqual(ctx.tools, ["port_probe", "port_fetch", "port_stage", "uvp_route"])
         cmd = ctx.commands["uvp"]

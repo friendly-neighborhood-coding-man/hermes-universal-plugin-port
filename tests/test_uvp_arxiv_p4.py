@@ -196,7 +196,7 @@ class P4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HERMES_HOME": tmp}):
             evidence = CLI.write_receipt({"schema": "test", "status": "SUCCEEDED"})
             self.assertTrue(evidence.is_file())
-            self.assertEqual(evidence.parent, Path(tmp) / "uvp-evidence")
+            self.assertEqual(evidence.parent, Path(tmp).resolve() / "plugin-data" / "universal-plugin-port" / "uvp-evidence")
             self.assertEqual(json.loads(evidence.read_text())["status"], "SUCCEEDED")
             evidence2 = CLI.write_receipt({"schema": "test", "status": "FAILED"})
             self.assertNotEqual(evidence, evidence2)

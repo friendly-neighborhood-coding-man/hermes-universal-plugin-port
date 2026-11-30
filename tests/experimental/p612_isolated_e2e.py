@@ -10,13 +10,14 @@ import os
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 HOME = Path(r"D:\Hermes-Lab\uvp-p612-hermes-test")
 FIX = Path(r"D:\Hermes-Lab\uvp-p612-fixtures")
 if Path(os.environ.get("HERMES_HOME", "")).resolve() != HOME.resolve():
     raise SystemExit("HERMES_HOME must be the NEW disposable P6.12 home")
 sys.path.insert(0, r"D:\Hermes-Lab\hermes-agent")
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hermes_cli.plugins import discover_plugins
 import model_tools
 import safebox as SB

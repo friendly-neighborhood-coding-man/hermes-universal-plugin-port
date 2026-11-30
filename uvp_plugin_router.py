@@ -1,7 +1,7 @@
 """Hermes UVP slash command and preview-only uvp_route tool.
 
 Only an explicit CLI slash command --arxiv-execute can attempt bounded
-network access, under extra environment, digest and Hermes choice gates.
+network access, under extra profile configuration, digest and Hermes choice gates.
 The model-visible uvp_route remains advisory and cannot execute skills.
 """
 from __future__ import annotations
@@ -157,8 +157,7 @@ def register_router(ctx) -> None:
             return "UVP arXiv request preview (APPROVAL REQUIRED; NOT EXECUTED):\n" + json.dumps(
                 report, ensure_ascii=False, indent=2)
         if raw == "--surface":
-            from .uvp_arxiv_p5 import ALLOWED_SURFACES, ENV_ENABLE
-            import os
+            from .uvp_arxiv_p5 import ALLOWED_SURFACES, is_enabled
             # Slash command dispatch supplies platform=source.platform.value.
             # For local gateway sessions that can be the generic "local",
             # *not* the concrete "tui" or "cli" expected by session_surface.
@@ -191,7 +190,7 @@ def register_router(ctx) -> None:
                 "session_id_present": bool(isinstance(session_id, str) and session_id.strip()),
                 "session_key_present": bool(isinstance(session_key, str) and session_key.strip()),
                 "local_surface_permitted": local,
-                "live_execution_opt_in": local and os.environ.get(ENV_ENABLE) == "1",
+                "live_execution_opt_in": local and is_enabled(ctx),
                 "execution_performed": False,
             }, ensure_ascii=False, indent=2)
         if isinstance(raw, str) and raw.startswith("--arxiv-execute"):

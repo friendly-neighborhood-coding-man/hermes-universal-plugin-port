@@ -342,10 +342,13 @@ def write_report(out:Path, report:dict)->None:
     (out/"PORTING_REPORT.md").write_text("\n".join(lines)+"\n",encoding="utf-8")
 
 
-def stage(source:str, output_root:str, *, approved:bool=False, run_foreign_code:bool=False, allow_partial:bool=False)->dict:
+def stage(source:str, output_root:str, *, approved:bool=False, run_foreign_code:bool=False,
+          allow_partial:bool=False, expected_source_sha256:str|None=None)->dict:
     if approved is not True:
         raise PortError("User installation/staging request is required (approved=true)")
     plan=analyze(source)
+    if expected_source_sha256 is not None and plan["fingerprint_sha256"] != expected_source_sha256:
+        raise PortError("The source changed after the staging request was presented")
     if plan["blockers"]:
         raise PortError("Static blockers: "+"; ".join(plan["blockers"]))
     if plan["profile"] == "openclaw" and run_foreign_code is not True:

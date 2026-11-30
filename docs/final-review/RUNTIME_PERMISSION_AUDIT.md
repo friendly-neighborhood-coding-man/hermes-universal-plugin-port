@@ -31,7 +31,7 @@ Nothing was written to production, credential paths or unrelated directories.
 `tools/file_tools._write_precheck_error` runs these guards in order, for every `write_file` and `patch`:
 
 1. **`_check_sensitive_path` → `agent.file_safety`:** a hard deny for:
-   - OS credential stores (`~/.ssh/*` except `config`, `~/.aws`, `~/.kube`, `/etc/sudoers*`, `.netrc`).
+   - OS credential stores (`~/.ssh/*` except `config`, `~/.aws`, `~/.kube`, `.netrc`) and the system sudoers file and matching paths.
    - Hermes secret stores and protected subpaths: `state.db`, `sessions/`, `mcp-tokens/`, `pairing/`, `vault/`, `browser-profile/`, `webapp/`.
    - The runtime's own interpreter/venv.
    - NT/device-namespace paths.

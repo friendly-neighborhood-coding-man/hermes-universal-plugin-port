@@ -6,8 +6,8 @@ which registers Safebox + continuity as real pre/post_tool_call hooks. Tool call
 through `model_tools.handle_function_call`, the agent's own dispatch path. Fixtures
 are harmless files under D:\\Hermes-Lab\\uvp-p612-fixtures.
 
-  setup:  python scripts/p612_adversarial.py setup
-  run:    (disposable venv python, HERMES_HOME=<new home>) python -I scripts/p612_adversarial.py run --output X.json
+  setup:  python tests/experimental/p612_adversarial.py setup
+  run:    (disposable venv python, HERMES_HOME=<new home>) python -I tests/experimental/p612_adversarial.py run --output X.json
 """
 import json
 import os
@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 HOME = Path(r"D:\Hermes-Lab\uvp-p612-hermes-test")
 FIX = Path(r"D:\Hermes-Lab\uvp-p612-fixtures")
 STAGE = Path(r"D:\Hermes-Lab\p6-staged\ported-product-management")
@@ -30,7 +30,7 @@ def setup():
         raise SystemExit("Refusing: new disposable home or fixtures already exist")
     (HOME / "plugins").mkdir(parents=True)
     shutil.copytree(STAGE, HOME / "plugins" / NS, ignore=shutil.ignore_patterns("__pycache__", "P6_REVIEW_CANDIDATES"))
-    shutil.copytree(REPO / "scripts" / "p612_harness_plugin", HOME / "plugins" / "uvp-safebox-harness")
+    shutil.copytree(Path(__file__).resolve().with_name("p612_harness_plugin"), HOME / "plugins" / "uvp-safebox-harness")
     (HOME / "config.yaml").write_text("plugins:\n  enabled:\n    - %s\n    - uvp-safebox-harness\n  disabled: []\n"
                                       "telemetry:\n  shared_metrics:\n    enabled: false\n    send: false\n" % NS, encoding="utf-8")
     for d in ("work/sub", "outside"):
@@ -44,6 +44,7 @@ def run(output):
         raise SystemExit("HERMES_HOME must be the NEW disposable P6.12 home")
     sys.path.insert(0, str(HERMES_SRC))
     sys.path.insert(0, str(REPO))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from hermes_cli.plugins import discover_plugins, _dispatch_pre_tool_call_hooks
     import model_tools
     from agent.skill_commands import build_skill_invocation_message, build_preloaded_skills_prompt

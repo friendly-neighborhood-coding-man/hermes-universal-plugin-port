@@ -3,19 +3,14 @@ import json
 from pathlib import Path
 
 from .port_core import analyze, stage, fetch_github, parse_github_url, PortError
+from .uvp_storage import StorageError, plugin_subdir
 
 
 def _tool_output(subdirectory: str) -> str:
-    from plugins.plugin_storage import plugin_data_dir
-
-    root = Path(plugin_data_dir('universal-plugin-port'))
-    resolved_root = root.resolve()
-    # Resolve the profile itself, while requiring its storage folders to stay in place.
-    expected_root = root.parent.parent.resolve() / root.parent.name / root.name
-    output = (root / subdirectory).resolve()
-    if resolved_root != expected_root or not output.is_relative_to(resolved_root) or output == resolved_root:
-        raise PortError('Tool output must stay inside Universal Plugin Port data storage')
-    return str(output)
+    try:
+        return str(plugin_subdir(subdirectory))
+    except (ImportError, OSError, StorageError) as exc:
+        raise PortError('Tool output must stay inside Universal Plugin Port data storage') from exc
 
 
 def register(ctx):
@@ -58,9 +53,37 @@ def register(ctx):
             raise PortError('port_stage uses the active profile’s plugin data directory')
         if 'run_foreign_code' in args:
             raise PortError('Foreign JavaScript inspection requires the /universal-port inspect-openclaw command')
-        return stage(args.get('source', ''), _tool_output('staged'),
-                     approved=args.get('approved', False),
-                     allow_partial=args.get('allow_partial', False))
+        if 'approved' in args:
+            raise PortError('Staging approval must come from Hermes operator interaction')
+        source = args.get('source')
+        allow_partial = args.get('allow_partial', False)
+        if (not isinstance(source, str) or source.startswith(('//', '\\\\'))
+                or not Path(source).is_absolute() or type(allow_partial) is not bool):
+            raise PortError('Provide an absolute local source path and a boolean allow_partial value')
+        plan = analyze(source)
+        if plan['blockers']:
+            raise PortError('Static blockers: ' + '; '.join(plan['blockers']))
+        if plan['profile'] == 'openclaw':
+            raise PortError('Foreign JavaScript inspection requires the /universal-port inspect-openclaw command')
+        if plan['issues'] and not allow_partial:
+            raise PortError('Review the unsupported components before requesting a partial stage')
+        question = (
+            'Stage this local source into the active profile’s plugin data without installing it? '
+            'Source: ' + json.dumps(plan['source'])
+        )
+        if allow_partial:
+            question += ' | Allow partial staging. Unsupported components: ' + json.dumps(plan['issues'])
+        try:
+            choice = ctx.ask_choice(question, [
+                {'value': 'deny', 'label': 'Do not stage'},
+                {'value': 'approve', 'label': 'Stage package'},
+            ])
+        except Exception:
+            choice = None
+        if choice != 'approve':
+            raise PortError('Stage requires fresh interactive approval. Use the operator workflow if unavailable.')
+        return stage(plan['source'], _tool_output('staged'), approved=True, allow_partial=allow_partial,
+                     expected_source_sha256=plan['fingerprint_sha256'])
 
     from .port_flow import command as run_slash_command
     ctx.register_command(
@@ -83,12 +106,11 @@ def register(ctx):
             'required':['url'],'additionalProperties':False}}, handler=fetch)
     ctx.register_tool(name='port_stage', toolset='universal_port', schema={
         'name':'port_stage',
-        'description':'Stage a portable package in the active profile’s plugin data after the user requests porting. This tool cannot execute foreign JavaScript or install or enable the package. Ask the user to review unsupported components before accepting a partial port.',
+        'description':'Request fresh Hermes operator approval to stage a portable package in the active profile’s plugin data. This tool cannot execute foreign JavaScript, install, or enable a package.',
         'parameters':{'type':'object','properties':{
             'source':{'type':'string','description':'Local plugin root already analyzed by port_probe'},
-            'approved':{'type':'boolean','description':'True only if user requested this particular plugin be ported'},
-            'allow_partial':{'type':'boolean','description':'User accepted explicitly listed unsupported original capabilities'}},
-            'required':['source','approved'],'additionalProperties':False}}, handler=build)
+            'allow_partial':{'type':'boolean','description':'Request approval for a partial port with unsupported components disclosed'}},
+            'required':['source'],'additionalProperties':False}}, handler=build)
 
     # Route and candidate discovery remain preview-only. P5 exposes one
     # explicitly operator-approved, default-disabled Hermes CLI arXiv action.

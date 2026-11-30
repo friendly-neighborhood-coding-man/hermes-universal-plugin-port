@@ -23,7 +23,7 @@ from pathlib import Path
 if __package__:
     from . import isolation_runner as IR
     from . import safebox as SB
-    from .port_core import PortError
+    from ...port_core import PortError
 else:
     import isolation_runner as IR
     import safebox as SB

@@ -12,7 +12,7 @@ SPEC = importlib.util.spec_from_file_location(
 PKG = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = PKG
 SPEC.loader.exec_module(PKG)
-from uvp_p610_test_pkg import isolation_runner as IR
+from uvp_p610_test_pkg.tests.experimental import isolation_runner as IR
 from uvp_p610_test_pkg.port_core import PortError
 
 

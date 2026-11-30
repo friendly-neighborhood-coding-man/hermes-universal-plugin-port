@@ -53,10 +53,19 @@ class DefaultsTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.profile = SimpleNamespace(get_hermes_home=lambda: Path(self.tmp.name))
-        modules = patch.dict(sys.modules, {"hermes_constants": self.profile})
+        def plugin_data_dir(name):
+            path = self.profile.get_hermes_home() / "plugin-data" / name
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
+        modules = patch.dict(sys.modules, {
+            "hermes_constants": self.profile,
+            "plugins.plugin_storage": SimpleNamespace(plugin_data_dir=plugin_data_dir),
+        })
         modules.start()
         self.addCleanup(modules.stop)
-        self.path = Path(self.tmp.name) / "uvp-data" / "p6-domain-defaults.json"
+        self.path = (Path(self.tmp.name) / "plugin-data" / "universal-plugin-port"
+                     / "uvp-data" / "p6-domain-defaults.json")
 
     def test_no_implicit_write_for_uninstalled_skills(self):
         h = Host(["make_default"] * 3, installed=False)
@@ -144,6 +153,30 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(report["status"], "UPDATED")
         self.assertTrue(self.path.is_file())
         self.assertFalse((other / "uvp-data").exists())
+        self.assertFalse((other / "plugin-data").exists())
+
+    def test_legacy_defaults_are_read_and_never_rewritten(self):
+        legacy = Path(self.tmp.name) / "uvp-data" / self.path.name
+        P6._save(legacy, {"schema": P6.SCHEMA, "revision": 3,
+                          "domains": {"research": "legacy:research"}, "history": []})
+        original = legacy.read_bytes()
+        kept = P6.propose_domain_defaults(Host(["keep_existing"] * 3))
+        self.assertEqual(kept["domain_defaults"], {"research": "legacy:research"})
+        self.assertFalse(self.path.exists())
+        report = P6.propose_domain_defaults(Host(["keep_existing", "make_default", "not_now"]))
+        self.assertEqual(report["status"], "UPDATED")
+        self.assertEqual(P6._read(self.path)["domains"]["research"], "legacy:research")
+        self.assertEqual(legacy.read_bytes(), original)
+        self.assertEqual(P6.undo_last_defaults(Host(["restore"]))["status"], "RESTORED")
+        self.assertEqual(P6._read(self.path)["domains"], {"research": "legacy:research"})
+        self.assertEqual(legacy.read_bytes(), original)
+
+    def test_first_write_does_not_replace_an_existing_store(self):
+        existing = {"schema": P6.SCHEMA, "revision": 2, "domains": {}, "history": []}
+        P6._save(self.path, existing)
+        with self.assertRaises(FileExistsError):
+            P6._save(self.path, {**existing, "revision": 3}, replace=False)
+        self.assertEqual(P6._read(self.path), existing)
 
     def test_router_invokes_safe_host_scoped_path(self):
         h = Host(["make_default", "keep_existing", "not_now"])

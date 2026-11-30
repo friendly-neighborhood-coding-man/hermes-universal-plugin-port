@@ -15,10 +15,16 @@ def _cfg():
     return json.loads((HERE / "harness.json").read_text(encoding="utf-8"))
 
 
+def _add_test_import_paths(cfg):
+    repo = Path(cfg["uvp_repo"])
+    for path in (repo, repo / "tests" / "experimental"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+
+
 def _box():
     cfg = _cfg()
-    if str(cfg["uvp_repo"]) not in sys.path:
-        sys.path.insert(0, str(cfg["uvp_repo"]))
+    _add_test_import_paths(cfg)
     import safebox as SB
     import skill_continuity as SC
     key = json.dumps(cfg, sort_keys=True)
@@ -69,7 +75,6 @@ def register(ctx):
     ctx.register_hook("pre_tool_call", pre_tool_call)
     ctx.register_hook("post_tool_call", post_tool_call)
     cfg = _cfg()
-    if str(cfg["uvp_repo"]) not in sys.path:
-        sys.path.insert(0, str(cfg["uvp_repo"]))
+    _add_test_import_paths(cfg)
     import isolated_task as IT
     ctx.register_tool(name=IT.TOOL, toolset="uvp_test_harness", schema=IT.SCHEMA, handler=_iso_handler)

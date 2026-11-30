@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 
 if __package__:
-    from .port_core import PortError
+    from ...port_core import PortError
 else:
     from port_core import PortError
 

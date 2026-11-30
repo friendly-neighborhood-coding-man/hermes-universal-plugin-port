@@ -19,30 +19,34 @@ from pathlib import Path
 
 if __package__:
     from .uvp_arxiv_p4 import P4Error, approval_phrase, fetch_once, prepare
+    from .uvp_storage import StorageError, plugin_subdir
 else:
     from uvp_arxiv_p4 import P4Error, approval_phrase, fetch_once, prepare
+    from uvp_storage import StorageError, plugin_subdir
+
+
+def _standalone_home() -> Path:
+    raw = os.environ.get("HERMES_HOME", "").strip()
+    if not raw:
+        raise P4Error("HERMES_HOME must be set explicitly for evidence storage")
+    return Path(raw).absolute()
 
 
 def _receipts_dir(home: Path | None = None) -> Path:
-    if home is None:
-        raw = os.environ.get("HERMES_HOME", "").strip()
-        if not raw:
-            raise P4Error("HERMES_HOME must be set explicitly for evidence storage")
-        home = Path(raw)
-    if not home.is_dir() or home.is_symlink():
-        raise P4Error("HERMES_HOME must be an existing real directory")
-    out = home / "uvp-evidence"
-    if out.is_symlink():
-        raise P4Error("Evidence directory cannot be a symlink")
-    out.mkdir(mode=0o700, exist_ok=True)
-    if out.is_symlink() or not out.is_dir():
-        raise P4Error("Unsafe evidence directory")
-    return out
+    try:
+        out = plugin_subdir("uvp-evidence", standalone_home=home)
+        out.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return plugin_subdir("uvp-evidence", standalone_home=home)
+    except (ImportError, StorageError, OSError) as exc:
+        raise P4Error("Unsafe or unavailable evidence directory") from exc
 
 
-def write_receipt(record: dict, *, home: Path | None = None) -> Path:
+def write_receipt(record: dict, *, home: Path | None = None,
+                  expected_directory: Path | None = None) -> Path:
     """Create a distinct record; never overwrite evidence from a prior run."""
-    directory = _receipts_dir(home)
+    directory = _receipts_dir(_standalone_home() if home is None else home)
+    if expected_directory is not None and directory != expected_directory:
+        raise P4Error("Evidence directory changed during lookup")
     now = dt.datetime.now(dt.timezone.utc)
     name = "arxiv-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(5) + ".json"
     path = directory / name
@@ -65,7 +69,8 @@ def run_interactive(arxiv_id: str, expected_digest: str, *,
         raise P4Error("P4 network access requires an interactive operator TTY")
     # Check that evidence can be safely saved before soliciting approval.
     if recorder is write_receipt:
-        _receipts_dir()
+        home = _standalone_home()
+        directory = _receipts_dir(home)
     exact = approval_phrase(plan)
     output_stream.write("ONE arXiv API GET; network + external_send.\n")
     output_stream.write("Target: " + plan["url"] + "\n")
@@ -98,7 +103,10 @@ def run_interactive(arxiv_id: str, expected_digest: str, *,
         receipt.update(error_type=type(exc).__name__, error="Bounded lookup failed")
     except Exception as exc:
         receipt.update(error_type=type(exc).__name__, error="Unexpected adapter failure")
-    path = recorder(receipt)
+    if recorder is write_receipt:
+        path = write_receipt(receipt, home=home, expected_directory=directory)
+    else:
+        path = recorder(receipt)
     output_stream.write("Evidence: " + str(path) + "\n")
     output_stream.write(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
     return 0 if receipt["status"] == "SUCCEEDED" else 1
@@ -125,7 +133,7 @@ def main(argv=None) -> int:
             "ok": False,
             "error": message,
             "execution_status": "NOT_STARTED" if args.action == "plan" else "UNKNOWN_ON_ERROR",
-            "hint": "If approval was entered, inspect uvp-evidence and Hermes logs",
+            "hint": "If approval was entered, inspect the plugin data uvp-evidence folder and Hermes logs",
         }, ensure_ascii=False))
         return 2
 
