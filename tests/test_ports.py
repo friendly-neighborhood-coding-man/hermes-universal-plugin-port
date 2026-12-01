@@ -1,16 +1,20 @@
 import importlib.util
+from io import BytesIO
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
 from pathlib import Path
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from port_core import analyze, stage, PortError, safe_child, normalize_mcp
+import port_core as CORE
 
 
 class PortTests(unittest.TestCase):
@@ -42,6 +46,83 @@ class PortTests(unittest.TestCase):
     def test_not_approved_refused_without_writing(self):
         with self.assertRaisesRegex(PortError,'approved=true'):
             stage(str(self.examples/'codex-sample'),str(self.dest))
+        self.assertFalse(self.dest.exists())
+
+    def test_manifest_references_must_stay_inside_fingerprinted_files(self):
+        for field, destination in (('skills', './dist'), ('commands', './BUILD'),
+                                   ('mcpServers', './.env.local')):
+            with self.subTest(field=field):
+                root = Path(self.temp.name) / field
+                (root / '.claude-plugin').mkdir(parents=True)
+                (root / '.claude-plugin' / 'plugin.json').write_text(
+                    json.dumps({'name': 'fixture', field: destination}), encoding='utf-8',
+                )
+                with self.assertRaisesRegex(PortError, 'fingerprinted source'):
+                    stage(str(root), str(self.dest), approved=True)
+                self.assertFalse(self.dest.exists())
+
+    def test_changed_snapshot_never_publishes_or_executes(self):
+        source = Path(self.temp.name) / 'source'
+        shutil.copytree(self.examples / 'openclaw-sample', source)
+        digest = analyze(str(source))['fingerprint_sha256']
+        copy_source = CORE.copy_dir_filtered
+
+        def copy_with_changed_source(src, dst):
+            (src / 'new-note.txt').write_text('different reviewed content', encoding='utf-8')
+            copy_source(src, dst)
+
+        with patch.object(CORE, 'copy_dir_filtered', side_effect=copy_with_changed_source), \
+                patch.object(CORE, 'invoke_node') as node:
+            with self.assertRaisesRegex(PortError, 'changed while creating'):
+                stage(str(source), str(self.dest), approved=True, run_foreign_code=True,
+                      expected_source_sha256=digest)
+        node.assert_not_called()
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_archive_entries_use_portable_names_and_leave_no_partial_tree(self):
+        for member in ('file.txt:label', 'aux.txt', 'CON', 'folder./a.md', 'folder /a.md', '../outside.txt'):
+            with self.subTest(member=member):
+                archive = BytesIO()
+                with ZipFile(archive, 'w') as writer:
+                    writer.writestr('fixture/plugin.json', '{"name":"fixture"}')
+                    writer.writestr('fixture/' + member, 'benign text')
+                with patch.object(CORE, '_github_zip', return_value=archive.getvalue()):
+                    with self.assertRaises(PortError):
+                        CORE.fetch_github('https://github.com/example/fixture/tree/' + 'a'*40,
+                                          str(self.dest), approved=True)
+                self.assertEqual(list(self.dest.iterdir()), [])
+                self.assertFalse((self.dest.parent / 'outside.txt').exists())
+
+    def test_source_symlink_is_refused_before_copy(self):
+        root = Path(self.temp.name) / 'root'
+        root.mkdir()
+        outside = root.with_name('outside')
+        outside.mkdir()
+        try:
+            (root / 'redirect').symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlink creation unavailable')
+        with self.assertRaisesRegex(PortError, 'Linked path'):
+            CORE.copy_dir_filtered(root, self.dest)
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junctions only')
+    def test_source_junction_is_refused_before_traversal(self):
+        root = Path(self.temp.name) / 'root'
+        root.mkdir()
+        outside = root.with_name('outside')
+        outside.mkdir()
+        (outside / 'fixture.txt').write_text('benign fixture', encoding='utf-8')
+        link = root / 'redirect'
+        result = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(outside)],
+                                capture_output=True, check=False)
+        if result.returncode:
+            self.skipTest('junction creation unavailable')
+        self.addCleanup(os.rmdir, link)
+        with self.assertRaisesRegex(PortError, 'reparse point'):
+            CORE.enumerate_files(root)
+        with self.assertRaisesRegex(PortError, 'reparse point'):
+            safe_child(root, 'redirect/fixture.txt')
         self.assertFalse(self.dest.exists())
 
     def test_codex_stage_genuine_mcp_and_skill_structure(self):

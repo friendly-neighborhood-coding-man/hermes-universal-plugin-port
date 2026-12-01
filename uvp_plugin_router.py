@@ -90,7 +90,7 @@ def register_router(ctx) -> None:
         if isinstance(raw, str) and raw.startswith("--p6-adapt "):
             from .uvp_p6_defaults import _check_local
             from .uvp_p6_patch import propose
-            from .port_core import PortError
+            from .port_core import PortError, local_source_path
             if not _check_local(ctx):
                 return "UVP P6 PATCH BLOCKED: local operator session required"
             if not raw.endswith(" --approve-model-call"):
@@ -99,7 +99,19 @@ def register_router(ctx) -> None:
             if len(command_args) != 3:
                 return "Usage: /uvp --p6-adapt <skill> <staged-path> --approve-model-call"
             try:
-                result = propose(ctx, command_args[2], command_args[1])
+                path = str(local_source_path(command_args[2]))
+                consent = ctx.ask_choice(
+                    "Review the staged skill " + json.dumps(command_args[1]) + " at " + json.dumps(path) +
+                    " using one Hermes model call? This sends skill text to the configured provider.",
+                    [{"value": "adapt", "label": "Request one model review"},
+                     {"value": "deny", "label": "Do not send skill text"}],
+                )
+            except Exception:
+                consent = None
+            if consent != "adapt":
+                return "UVP P6 PATCH BLOCKED: fresh approval absent"
+            try:
+                result = propose(ctx, path, command_args[1])
             except (PortError, OSError, ValueError):
                 return "UVP P6 PATCH BLOCKED: invalid stage, review state or source"
             return "UVP P6 AI patch (CANDIDATE ONLY):\n" + json.dumps(
@@ -107,7 +119,7 @@ def register_router(ctx) -> None:
         if isinstance(raw, str) and raw.startswith("--p6-apply "):
             from .uvp_p6_defaults import _check_local
             from .uvp_p6_patch import apply_reviewed
-            from .port_core import PortError
+            from .port_core import PortError, local_source_path
             if not _check_local(ctx):
                 return "UVP P6 APPLY BLOCKED: local operator session required"
             if not raw.endswith(" --approve-reviewed"):
@@ -116,9 +128,10 @@ def register_router(ctx) -> None:
             if len(values) != 4 or len(values[2]) != 64:
                 return "Usage: /uvp --p6-apply <skill> <candidate-sha256> <staged-path> --approve-reviewed"
             try:
+                path = str(local_source_path(values[3]))
                 consent = ctx.ask_choice(
                     "Apply the separately reviewed P6 candidate " + values[1] +
-                    " with SHA256 " + values[2] + " to the STAGED skill only? "
+                    " with SHA256 " + values[2] + " to the staged skill at " + json.dumps(path) + "? "
                     "No Hermes installation or execution will occur.",
                     [{"value": "apply", "label": "Apply reviewed candidate to stage"},
                      {"value": "deny", "label": "Do not apply"}],
@@ -128,7 +141,7 @@ def register_router(ctx) -> None:
             if consent != "apply":
                 return "UVP P6 APPLY BLOCKED: fresh approval absent"
             try:
-                result = apply_reviewed(values[3], values[1], values[2], approved=True)
+                result = apply_reviewed(path, values[1], values[2], approved=True)
             except (PortError, OSError, ValueError):
                 return "UVP P6 APPLY BLOCKED: candidate/sha/source mismatch"
             return "UVP P6 staged patch (NOT INSTALLED):\n" + json.dumps(

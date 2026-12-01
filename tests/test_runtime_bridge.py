@@ -13,12 +13,14 @@ PKG=importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name]=PKG
 SPEC.loader.exec_module(PKG)
 from universal_port_bridge_testpkg import port_flow as FLOW, runtime_bridge as BR, port_core as CORE, host_capabilities as H
+from universal_port_bridge_testpkg.tests.experimental import delegate_bridge as EXP
 
 class Context:
     def __init__(self,choice='run', result='{"results":[{"status":"completed","summary":"Review done"}]}'):
         self.choice=choice;self.result=result;self.calls=[];self.choices=[]
     def ask_choice(self,q,options):
         self.choices.append((q,options));return self.choice
+    def session_surface(self): return 'cli'
     def dispatch_tool(self,name,args):
         self.calls.append((name,args))
         if isinstance(self.result,Exception):raise self.result
@@ -50,7 +52,7 @@ class BridgeTests(unittest.TestCase):
     def test_live_delegate_needs_extra_explicit_risk_acknowledgement(self):
         c=Context()
         with self.assertRaisesRegex(Exception,'allow-inherited-tools'):
-            BR.run_agent(c,self.run_id,'reviewer',self.request,work_root=self.root)
+            EXP.run_agent(c,self.run_id,'reviewer',self.request,work_root=self.root)
         self.assertEqual(c.calls,[])
 
     def test_preview_no_dispatch_and_identity(self):
@@ -58,7 +60,8 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(out['agent_name'],'reviewer')
         self.assertEqual(out['source_commit'],'a'*40)
         self.assertEqual(out['actual_toolset_policy'],'INHERITED_FROM_PARENT')
-        self.assertTrue(out['requires_user_choice'])
+        self.assertFalse(out['requires_user_choice'])
+        self.assertFalse(out['execution_available'])
         self.assertFalse((self.run/'BRIDGE_EVIDENCE').exists())
 
     def test_exact_raw_arguments_preserved(self):
@@ -83,20 +86,21 @@ class BridgeTests(unittest.TestCase):
 
     def test_refusal_never_calls_model_or_creates_approval_file(self):
         c=Context(choice='cancel')
-        result=BR.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
+        result=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
         self.assertEqual(result['status'],'DENIED_OR_UNAVAILABLE')
         self.assertFalse(result['dispatched']);self.assertEqual(c.calls,[])
         self.assertFalse((self.run/'BRIDGE_EVIDENCE').exists())
 
     def test_unavailable_choice_fail_closed(self):
         c=type('ContextWithoutInteractivePicker',(),{
+            'session_surface':lambda self: 'cli',
             'dispatch_tool':lambda self,*args: self.fail_test()})()
-        result=BR.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
+        result=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
         self.assertFalse(result['dispatched'])
 
     def test_approved_calls_one_real_delegate_task_and_writes_hash_evidence(self):
         c=Context()
-        r=BR.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
+        r=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
         self.assertEqual(r['status'],'DISPATCH_RETURNED');self.assertEqual(len(c.calls),1)
         name,payload=c.calls[0]
         self.assertEqual(name,'delegate_task')
@@ -122,9 +126,9 @@ class BridgeTests(unittest.TestCase):
             return 'run'
         c.ask_choice=mutate
         with self.assertRaisesRegex(Exception,'fingerprint'):
-            BR.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
+            EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
         self.assertEqual(c.calls,[])
-        self.assertFalse(BR._BRIDGE_ACTIVE)
+        self.assertFalse(EXP._BRIDGE_ACTIVE)
 
     def test_legacy_run_audit_restores_inert_reference_without_model(self):
         ref=self.pkg/'references'/'foreign-agent-source'/'reviewer.md'
@@ -154,17 +158,17 @@ class BridgeTests(unittest.TestCase):
     def test_active_conversion_refuses_bridge(self):
         import threading
         with FLOW._ACTIVE_LOCK:
-            FLOW._ACTIVE_JOBS[self.run_id]=threading.Event()
+            FLOW._ACTIVE_JOBS[(self.root.absolute(), self.run_id)]=threading.Event()
         try:
             with self.assertRaisesRegex(Exception,'active conversion'):
                 BR.preview_agent(self.run_id,'reviewer',self.request,work_root=self.root)
         finally:
             with FLOW._ACTIVE_LOCK:
-                FLOW._ACTIVE_JOBS.pop(self.run_id,None)
+                FLOW._ACTIVE_JOBS.pop((self.root.absolute(), self.run_id),None)
 
     def test_tool_failure_does_not_claim_success_or_retry(self):
         c=Context(result=TimeoutError('details private'))
-        result=BR.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
+        result=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
         self.assertEqual(result['status'],'DISPATCH_ERROR_OR_UNKNOWN')
         self.assertEqual(result['dispatched'],'unknown')
         self.assertEqual(len(c.calls),1)
@@ -177,10 +181,11 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(out['agent_name'],'reviewer')
             out=json.loads(FLOW.command(c,f'args-preview {self.run_id} check -- main --skip-tests'))
             self.assertEqual(out['argv'],['main','--skip-tests'])
-            out=json.loads(FLOW.command(c,f'delegate-run {self.run_id} reviewer --allow-inherited-tools -- {self.request}'))
+            out=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
             self.assertFalse(out['dispatched'])
             self.assertEqual(c.calls,[])
-            blocked=FLOW.command(c,f'delegate-run {self.run_id} reviewer')
+            self.assertNotIn('delegate-run', FLOW.command(c, 'help'))
+            blocked=FLOW.command(c,f'delegate-run {self.run_id} reviewer --allow-inherited-tools -- {self.request}')
             self.assertIn('BLOCKED',blocked)
 
 if __name__=='__main__':unittest.main()

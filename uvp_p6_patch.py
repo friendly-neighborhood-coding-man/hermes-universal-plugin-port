@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .adaptive_chunks import PATCH_SCHEMA, validate_edits
 from .claude_command import HERMES_INLINE_SHELL
-from .port_core import PortError
+from .port_core import PortError, checked_local_path, checked_path, safe_child
 
 SKILLS = frozenset({"synthesize-research", "write-spec", "roadmap-update"})
 UNSAFE = re.compile(
@@ -28,21 +28,20 @@ def sha(content: bytes) -> str:
 def checked_staged_skill(stage: str, skill: str):
     if skill not in SKILLS:
         raise PortError("P6 pilot only supports three reviewed skills")
-    p = Path(stage).expanduser()
-    if p.is_symlink() or not p.is_dir():
+    root = checked_local_path(Path(stage).expanduser())
+    if not root.is_dir():
         raise PortError("Missing or linked stage")
-    root = p.resolve()
-    report_file = root / "PORTING_REPORT.json"
-    if report_file.is_symlink() or not report_file.is_file():
+    report_file = safe_child(root, "PORTING_REPORT.json")
+    if not report_file.is_file():
         raise PortError("Missing P6 stage identity")
     report = json.loads(report_file.read_text(encoding="utf-8"))
     if (report.get("schema") != "universal-port.p6-stage/1"
             or report.get("source_name") != "product-management"
             or report.get("installation_performed") is not False):
         raise PortError("Invalid staged P6 bundle")
-    original = root / "original" / "skills" / skill / "SKILL.md"
-    staged = root / "skills" / skill / "SKILL.md"
-    if original.is_symlink() or staged.is_symlink() or not original.is_file() or not staged.is_file():
+    original = safe_child(root, f"original/skills/{skill}/SKILL.md")
+    staged = safe_child(root, f"skills/{skill}/SKILL.md")
+    if not original.is_file() or not staged.is_file():
         raise PortError("Unsafe staged Skill path")
     raw = original.read_bytes()
     if staged.read_bytes() != raw:
@@ -114,9 +113,8 @@ def propose(ctx, stage: str, skill: str) -> dict:
     except (ValueError, TypeError, AttributeError, PortError):
         return {"status": "MODEL_PATCH_REJECTED", "model_calls": 1,
                 "registered_skill_modified": False}
-    folder = root / "P6_REVIEW_CANDIDATES"
-    if folder.is_symlink():
-        raise PortError("Linked proposal folder")
+    checked_local_path(root)
+    folder = safe_child(root, "P6_REVIEW_CANDIDATES")
     folder.mkdir(exist_ok=True)
     candidate = folder / (skill + ".md")
     proposal = folder / (skill + ".json")
@@ -144,11 +142,8 @@ def apply_reviewed(stage: str, skill: str, expected_sha256: str,
     if approved is not True:
         raise PortError("Explicit operator approval of candidate required")
     root, before = checked_staged_skill(stage, skill)
-    path = root / "P6_REVIEW_CANDIDATES"
-    candidate = path / (skill + ".md")
-    manifest = path / (skill + ".json")
-    if path.is_symlink() or candidate.is_symlink() or manifest.is_symlink():
-        raise PortError("Linked proposal refused")
+    candidate = safe_child(root, f"P6_REVIEW_CANDIDATES/{skill}.md")
+    manifest = safe_child(root, f"P6_REVIEW_CANDIDATES/{skill}.json")
     if not candidate.is_file() or not manifest.is_file():
         raise PortError("Missing proposal")
     meta = json.loads(manifest.read_text(encoding="utf-8"))
@@ -175,11 +170,11 @@ def apply_reviewed(stage: str, skill: str, expected_sha256: str,
     gate = candidate_gate(root, skill, before, blob)
     if gate.get("verdict") != "PROMOTABLE_TO_REVIEW":
         raise PortError("Candidate fails post-proposal checks: " + "; ".join(gate.get("blocking", [])))
-    dest = root / "skills" / skill / "SKILL.md"
+    dest = safe_child(checked_local_path(root), f"skills/{skill}/SKILL.md")
     if dest.read_bytes() != before:
         raise PortError("Staged Skill changed during review")
     temp = dest.with_name("SKILL.md.approved-writing")
-    if temp.exists():
+    if checked_path(temp) is not None:
         raise PortError("Temporary patch already exists")
     with temp.open("xb") as f:
         f.write(blob)

@@ -28,6 +28,9 @@ class Host:
     def register_tool(self, name, **tool):
         self.tools[name] = tool
 
+    def session_surface(self):
+        return 'cli'
+
     def register_command(self, name, **command):
         self.commands[name] = command['handler']
 
@@ -129,6 +132,7 @@ class ModelToolTests(unittest.TestCase):
         self.assertTrue(result['ok'], result)
         self.assertEqual(Path(result['staged_path']).parent, self.storage / 'staged')
         self.assertFalse((self.home / 'plugins').exists())
+        self.assertEqual(self.host.ask_choice.call_count, 2)
         question = self.host.ask_choice.call_args.args[0]
         self.assertIn(json.dumps(str(ROOT / 'examples' / 'codex-sample')), question)
         self.assertIn('Unsupported components:', question)
@@ -155,8 +159,9 @@ class ModelToolTests(unittest.TestCase):
         source = self.home / 'portable-source'
         shutil.copytree(ROOT / 'examples' / 'codex-sample', source)
 
-        def approve(*_):
-            (source / 'after-approval-prompt.txt').write_text('new source content', encoding='utf-8')
+        def approve(question, _choices):
+            if 'SHA-256' in question:
+                (source / 'after-approval-prompt.txt').write_text('new source content', encoding='utf-8')
             return 'approve'
 
         self.host.ask_choice.side_effect = approve
@@ -172,6 +177,44 @@ class ModelToolTests(unittest.TestCase):
             analyze.assert_not_called()
         self.host.ask_choice.assert_not_called()
 
+    def test_both_source_tools_reject_unsafe_spellings_before_filesystem_access(self):
+        invalid = ("relative", r"C:relative", r"\\example.invalid\share\plugin",
+                   r"\\?\C:\folder\plugin", r"\\.\C:\folder", "//example.invalid/share/plugin",
+                   str(self.home / "unrelated" / ".." / "source"))
+        with patch.object(PKG, 'analyze') as analyze, patch.object(Path, 'lstat') as lstat, \
+                patch.object(Path, 'resolve') as resolve:
+            for tool in ('port_probe', 'port_stage'):
+                for source in invalid:
+                    with self.subTest(tool=tool, source=source):
+                        self.assertFalse(self.host.call_tool(tool, source=source)['ok'])
+        self.host.ask_choice.assert_not_called()
+        analyze.assert_not_called()
+        lstat.assert_not_called()
+        resolve.assert_not_called()
+
+    def test_unanswered_inspection_approval_denies_before_fs_and_model_metadata(self):
+        source = str(self.home / 'unrelated')
+        with patch.object(PKG, 'analyze') as analyze, patch.object(Path, 'lstat') as lstat:
+            for tool in ('port_probe', 'port_stage'):
+                with self.subTest(tool=tool):
+                    result = self.host.call_tool(tool, source=source)
+                    self.assertFalse(result['ok'])
+                    self.assertNotIn('skills', result)
+        analyze.assert_not_called()
+        lstat.assert_not_called()
+        self.assertEqual(self.host.ask_choice.call_count, 2)
+
+    def test_approved_probe_and_local_operator_command_preserve_static_inspection(self):
+        source = str(ROOT / 'examples' / 'codex-sample')
+        self.host.ask_choice.return_value = 'approve'
+        result = self.host.call_tool('port_probe', source=source)
+        self.assertEqual(result['profile'], 'codex')
+        self.assertIn(json.dumps(source), self.host.ask_choice.call_args.args[0])
+        self.host.ask_choice.reset_mock()
+        result = json.loads(self.host.commands['universal-port']('probe-local ' + source))
+        self.assertEqual(result['profile'], 'codex')
+        self.host.ask_choice.assert_not_called()
+
     def test_openclaw_never_reaches_node_through_model_tool(self):
         source = str(ROOT / 'examples' / 'openclaw-sample')
         self.host.ask_choice.return_value = 'approve'
@@ -182,7 +225,7 @@ class ModelToolTests(unittest.TestCase):
                                                  allow_partial=True, **args)
                     self.assertFalse(result['ok'])
         node.assert_not_called()
-        self.host.ask_choice.assert_not_called()
+        self.host.ask_choice.assert_called_once()
         self.assertFalse((self.storage / 'staged').exists())
         fetch_fields = self.host.tools['port_fetch']['schema']['parameters']['properties']
         stage_fields = self.host.tools['port_stage']['schema']['parameters']['properties']
@@ -220,4 +263,24 @@ class ModelToolTests(unittest.TestCase):
             self.assertIn('example/plugin', question)
             self.assertIn('a' * 40, question)
             self.assertIn(CORE.openclaw_entry(source).name, question)
+            fingerprint = CORE.analyze(str(source))['fingerprint_sha256']
+            self.assertIn(fingerprint, question)
+            self.assertNotEqual(node.call_args.args[2], CORE.openclaw_entry(source))
+            provenance = json.loads(Path(report['report_path']).read_text(encoding='utf-8'))
+            self.assertEqual(provenance['source_sha256'], fingerprint)
+            self.assertEqual(provenance['source'], str(source))
             node.assert_called_once()
+
+    def test_high_risk_commands_refuse_unknown_or_remote_sessions_before_work(self):
+        command = self.host.commands['universal-port']
+        self.host.ask_choice.return_value = 'approve'
+        with patch.object(FLOW, '_checked_run_source') as openclaw, \
+                patch.object(FLOW, 'install_validated') as install, \
+                patch.object(FLOW, 'run_url') as launch, patch.object(FLOW, '_work_root') as storage:
+            for surface in ('telegram', 'local', '', None):
+                self.host.session_surface = lambda: surface
+                for request in ('inspect-openclaw ' + 'a' * 12, 'install ' + 'a' * 12 + ' --confirm',
+                                self.url, 'resume ' + 'a' * 12):
+                    self.assertIn('local Hermes', command(request))
+        for side_effect in (openclaw, install, launch, storage, self.host.ask_choice):
+            side_effect.assert_not_called()

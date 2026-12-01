@@ -10,6 +10,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from email.message import Message
 
+from port_fixtures import pinned_fetch
+
 ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location('universal_port_test_pkg', ROOT/'__init__.py',submodule_search_locations=[str(ROOT)])
 PKG=importlib.util.module_from_spec(SPEC)
@@ -63,7 +65,7 @@ class NativeFlowTests(unittest.TestCase):
         ctx=Ctx()
         source=ROOT/'examples'/'codex-sample'
         with tempfile.TemporaryDirectory() as td:
-            with patch.object(FLOW,'fetch_github', return_value={'source_path':str(source),'commit_sha':'a'*40}), patch.object(FLOW,'_check_hermes',return_value={'ok':True,'doctor':{'ok':True},'validate':{'ok':True}}):
+            with patch.object(FLOW,'fetch_github', side_effect=pinned_fetch(source, 'a'*40)), patch.object(FLOW,'_check_hermes',return_value={'ok':True,'doctor':{'ok':True},'validate':{'ok':True}}):
                 r=FLOW.run_url(ctx,'https://github.com/example/codex-sample',work_root=Path(td))
             self.assertTrue(r['ok'])
             self.assertEqual(r['status'],'VALIDATED_PARTIAL_REVIEW_REQUIRED')
@@ -84,7 +86,8 @@ class NativeFlowTests(unittest.TestCase):
             (source/'.codex-plugin'/'plugin.json').write_text('{"name":"only-skill"}')
             (source/'skills'/'good').mkdir(parents=True)
             (source/'skills'/'good'/'SKILL.md').write_text('---\nname: good\ndescription: Good\n---\nUse a checklist.')
-            with patch.dict('os.environ', {'HERMES_HOME': str(t/'hermes-profile')}), patch.object(FLOW,'fetch_github',return_value={'source_path':str(source),'commit_sha':'c'*40}),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            (t/'hermes-profile').mkdir()
+            with patch.dict('os.environ', {'HERMES_HOME': str(t/'hermes-profile')}), patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(source, 'c'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 r=FLOW.run_url(ctx,'https://github.com/example/only-skill',work_root=t/'runs')
             self.assertEqual(r['status'],'VALIDATED_NOT_INSTALLED')
             self.assertFalse(r['installed'])
@@ -110,9 +113,7 @@ class NativeFlowTests(unittest.TestCase):
                                    provider='opus-test', model='test-model')
         ctx.llm.complete_structured = malformed_once
         with tempfile.TemporaryDirectory() as td:
-            with patch.object(FLOW, 'fetch_github', return_value={
-                'source_path': str(source), 'commit_sha': 'a'*40,
-            }), patch.object(FLOW, '_check_hermes', return_value={'ok': True}):
+            with patch.object(FLOW, 'fetch_github', side_effect=pinned_fetch(source, 'a'*40)), patch.object(FLOW, '_check_hermes', return_value={'ok': True}):
                 result = FLOW.run_url(ctx, 'https://github.com/example/codex-sample', work_root=Path(td))
             self.assertEqual(result['status'], 'VALIDATED_PARTIAL_REVIEW_REQUIRED')
             self.assertFalse(result['installed'])
@@ -151,9 +152,7 @@ class NativeFlowTests(unittest.TestCase):
                                            content_type='json', text='{}')
                 return real(**kwargs)
             ctx.llm.complete_structured = sometimes_invalid
-            with patch.object(FLOW, 'fetch_github', return_value={
-                'source_path': str(source), 'commit_sha': 'a'*40,
-            }), patch.object(FLOW, '_check_hermes', return_value={'ok': True}):
+            with patch.object(FLOW, 'fetch_github', side_effect=pinned_fetch(source, 'a'*40)), patch.object(FLOW, '_check_hermes', return_value={'ok': True}):
                 result = FLOW.run_url(ctx, 'https://github.com/example/two', work_root=root/'runs')
             self.assertEqual(result['status'], 'VALIDATED_PARTIAL_REVIEW_REQUIRED')
             self.assertEqual(result['llm_adaptation']['count'], 1)
@@ -169,9 +168,7 @@ class NativeFlowTests(unittest.TestCase):
             raise ValueError('sample schema mismatch; should not log this')
         ctx.llm.complete_structured = schema_exception
         with tempfile.TemporaryDirectory() as td:
-            with patch.object(FLOW, 'fetch_github', return_value={
-                'source_path': str(ROOT/'examples'/'codex-sample'), 'commit_sha': 'a'*40,
-            }), patch.object(FLOW, '_check_hermes', return_value={'ok': True}):
+            with patch.object(FLOW, 'fetch_github', side_effect=pinned_fetch(ROOT/'examples'/'codex-sample', 'a'*40)), patch.object(FLOW, '_check_hermes', return_value={'ok': True}):
                 r = FLOW.run_url(ctx, 'https://github.com/example/codex-sample', work_root=Path(td))
             self.assertEqual(r['status'], 'VALIDATED_PARTIAL_REVIEW_REQUIRED')
             self.assertEqual(r['llm_adaptation']['model_failed'][0]['reason'], 'STRUCTURED_OUTPUT_VALUE_ERROR')
@@ -180,7 +177,7 @@ class NativeFlowTests(unittest.TestCase):
     def test_openclaw_is_stopped_before_executing_any_code(self):
         ctx=Ctx()
         with tempfile.TemporaryDirectory() as td:
-            with patch.object(FLOW,'fetch_github',return_value={'source_path':str(ROOT/'examples'/'openclaw-sample'),'commit_sha':'a'*40}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(ROOT/'examples'/'openclaw-sample', 'a'*40)):
                 result=FLOW.run_url(ctx,'https://github.com/example/openclaw',work_root=Path(td))
             self.assertEqual(result['status'],'FOREIGN_RUNTIME_APPROVAL_REQUIRED')
             self.assertFalse(ctx.llm.calls)
@@ -249,7 +246,7 @@ class NativeFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             work_root=Path(td)/'runs'
             ctx.llm.complete_structured=stalled_model
-            with patch.object(FLOW, 'fetch_github', return_value={'source_path':str(source),'commit_sha':'a'*40}):
+            with patch.object(FLOW, 'fetch_github', side_effect=pinned_fetch(source, 'a'*40)):
                 result=FLOW.run_url(ctx,'https://github.com/example/repo',work_root=work_root)
             self.assertEqual(snapshot['phase'], 'llm_review')
             self.assertEqual(snapshot['status'], 'IN_PROGRESS')
@@ -259,7 +256,7 @@ class NativeFlowTests(unittest.TestCase):
         ctx=Ctx()
         source=ROOT/'examples'/'claude-sample'
         with tempfile.TemporaryDirectory() as td:
-            with patch.object(FLOW,'fetch_github',return_value={'source_path':str(source),'commit_sha':'a'*40}),patch.object(FLOW,'_check_hermes',return_value={'ok':False,'doctor':{'ok':False}}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(source, 'a'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':False,'doctor':{'ok':False}}):
                 result=FLOW.run_url(ctx,'https://github.com/example/claude',work_root=Path(td))
             self.assertEqual(result['status'],'VALIDATION_BLOCKED')
             self.assertFalse(ctx.dispatches)

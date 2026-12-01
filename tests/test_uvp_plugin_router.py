@@ -3,7 +3,9 @@ import importlib.util
 import json
 import sys
 import unittest
+import tempfile
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -85,6 +87,24 @@ class P2EntryTests(unittest.TestCase):
         self.assertFalse(result["execution_performed"])
         self.assertEqual(self.ctx.tool_calls, [])
         self.assertEqual(self.ctx.llm_calls, [])
+
+    def test_p6_approval_names_explicit_stage_path_for_review_and_apply(self):
+        from uvp_p2_test_pkg import uvp_p6_patch
+
+        self.ctx.session_surface = lambda: "tui"
+        self.ctx.ask_choice = Mock(return_value="deny")
+        with tempfile.TemporaryDirectory(prefix="approved path ") as tmp, \
+                patch.object(uvp_p6_patch, "propose") as propose, \
+                patch.object(uvp_p6_patch, "apply_reviewed") as apply_reviewed:
+            handler = self.command("uvp")
+            handler(f"--p6-adapt example {tmp} --approve-model-call")
+            self.assertIn(json.dumps(tmp), self.ctx.ask_choice.call_args.args[0])
+            digest = "a" * 64
+            handler(f"--p6-apply example {digest} {tmp} --approve-reviewed")
+            self.assertIn(json.dumps(tmp), self.ctx.ask_choice.call_args.args[0])
+            self.assertIn(digest, self.ctx.ask_choice.call_args.args[0])
+            propose.assert_not_called()
+            apply_reviewed.assert_not_called()
 
 
 if __name__ == "__main__":

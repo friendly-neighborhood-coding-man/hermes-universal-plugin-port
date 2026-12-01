@@ -8,6 +8,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from port_fixtures import pinned_fetch
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location('universal_port_chunk_pkg', ROOT/'__init__.py', submodule_search_locations=[str(ROOT)])
 PKG=importlib.util.module_from_spec(SPEC)
@@ -79,7 +81,7 @@ class AdaptiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td=Path(td); root,original=fixture(td)
             ctx=Ctx()
-            with patch.object(FLOW,'fetch_github',return_value={'source_path':str(root),'commit_sha':'a'*40}),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(root, 'a'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 result=FLOW.run_url(ctx,'https://github.com/example/long',work_root=td/'runs')
             self.assertEqual(result['status'],'VALIDATED_PARTIAL_REVIEW_REQUIRED')
             details=result['llm_adaptation']
@@ -97,7 +99,7 @@ class AdaptiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td=Path(td);root,raw=fixture(td)
             model=Model(fail_on=2);ctx=Ctx(model)
-            with patch.object(FLOW,'fetch_github',return_value={'source_path':str(root),'commit_sha':'a'*40}),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(root, 'a'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 first=FLOW.run_url(ctx,'https://github.com/example/long',work_root=td/'runs')
             self.assertEqual(first['status'],'VALIDATED_PARTIAL_REVIEW_REQUIRED')
             self.assertEqual(first['llm_adaptation']['model_failed'][0]['reason'],'INVALID_CHUNK_PATCH')
@@ -136,7 +138,7 @@ class AdaptiveTests(unittest.TestCase):
     def test_budget_is_bounded_and_failed_source_is_not_completed(self):
         with tempfile.TemporaryDirectory() as td:
             td=Path(td);root,raw=fixture(td)
-            with patch.object(FLOW,'MAX_ADAPTATION_CALLS_PER_RUN',1), patch.object(FLOW,'fetch_github',return_value={'source_path':str(root),'commit_sha':'a'*40}),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            with patch.object(FLOW,'MAX_ADAPTATION_CALLS_PER_RUN',1), patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(root, 'a'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 r=FLOW.run_url(Ctx(),'https://github.com/example/long',work_root=td/'runs')
             self.assertEqual(r['llm_adaptation']['model_failed'][0]['reason'],'MODEL_BUDGET_REACHED')
             self.assertNotIn('workflow',r['llm_adaptation']['completed_commands'])
@@ -182,9 +184,7 @@ class AdaptiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td=Path(td);root,_=fixture(td,n=210)
             ctx=Ctx()
-            with patch.object(FLOW,'fetch_github',return_value={
-                'source_path':str(root),'commit_sha':'a'*40,
-            }),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(root, 'a'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 result=FLOW.run_url(ctx,'https://github.com/example/long',work_root=td/'runs')
             self.assertEqual(result['status'],'VALIDATED_PARTIAL_REVIEW_REQUIRED')
             self.assertEqual(result['llm_adaptation']['model_failed'],[])
@@ -203,7 +203,7 @@ class AdaptiveTests(unittest.TestCase):
     def test_partial_run_can_never_be_installed(self):
         with tempfile.TemporaryDirectory() as td:
             td=Path(td);root,raw=fixture(td)
-            with patch.object(FLOW,'fetch_github',return_value={'source_path':str(root),'commit_sha':'a'*40}),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(root, 'a'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 r=FLOW.run_url(Ctx(),'https://github.com/example/long',work_root=td/'runs')
             with self.assertRaisesRegex(Exception,'fully validated'):
                 FLOW.install_validated(r['run_id'],work_root=td/'runs')

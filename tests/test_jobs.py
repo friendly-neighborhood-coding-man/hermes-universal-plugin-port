@@ -1,5 +1,6 @@
 """Asynchronous orchestration, cancellation, resume, safe local install tests."""
 import importlib.util
+from contextvars import ContextVar
 import json
 from pathlib import Path
 import sys
@@ -9,6 +10,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from port_fixtures import pinned_fetch
 
 ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location('universal_port_jobs_pkg',ROOT/'__init__.py',submodule_search_locations=[str(ROOT)])
@@ -33,6 +35,8 @@ class Model:
                                provider='test',model='test-model')
 class Ctx:
     def __init__(self,bad=False): self.llm=Model(bad)
+    def session_surface(self): return 'cli'
+    def ask_choice(self, *_): return 'approve'
 
 class JobTests(unittest.TestCase):
     def setUp(self):
@@ -56,7 +60,7 @@ class JobTests(unittest.TestCase):
             self.assertTrue(state['live_in_this_gateway'])
             self.assertIn('Cancellation requested',FLOW.command(Ctx(),f'cancel {run_id}'))
             with FLOW._ACTIVE_LOCK:
-                self.assertTrue(FLOW._ACTIVE_JOBS[run_id].is_set())
+                self.assertTrue(FLOW._ACTIVE_JOBS[(Path(td).absolute(), run_id)].is_set())
             release.set()
             for _ in range(60):
                 with FLOW._ACTIVE_LOCK:
@@ -73,11 +77,58 @@ class JobTests(unittest.TestCase):
             self.assertEqual(json.loads((Path(r['run_dir'])/'RUN_REPORT.json').read_text())['status'],'CANCELLED')
             fetch.assert_not_called()
 
+    def test_active_jobs_and_worker_home_are_isolated_across_profiles(self):
+        with tempfile.TemporaryDirectory() as td:
+            homes = [Path(td).resolve() / name for name in ('profile-a', 'profile-b')]
+            for home in homes:
+                home.mkdir()
+            profile = ContextVar('test_uvp_home', default=homes[0])
+            release = threading.Event()
+            entered = {home: threading.Event() for home in homes}
+            seen = {}
+
+            def fake_run(ctx, url, *, work_root, run_id, cancel_event, resume):
+                home = profile.get()
+                root = work_root / run_id
+                root.mkdir(parents=True)
+                (root / 'RUN_REPORT.json').write_text(json.dumps({'run_id': run_id, 'run_dir': str(root)}))
+                seen[home] = (cancel_event, work_root)
+                entered[home].set()
+                release.wait(5)
+
+            host_api = SimpleNamespace(get_hermes_home=profile.get,
+                                       set_hermes_home_override=profile.set,
+                                       reset_hermes_home_override=profile.reset)
+            with patch.dict(sys.modules, {'hermes_constants': host_api}), \
+                    patch.object(FLOW, '_work_root', side_effect=lambda: profile.get() / 'runs'), \
+                    patch.object(FLOW, 'run_url', side_effect=fake_run):
+                try:
+                    a = FLOW.command(Ctx(), 'https://github.com/example/one').split('started: ')[1].split()[0]
+                    self.assertTrue(entered[homes[0]].wait(2))
+                    profile.set(homes[1])
+                    self.assertIn('Run report not found', FLOW.command(Ctx(), f'status {a}'))
+                    self.assertIn('No active', FLOW.command(Ctx(), f'cancel {a}'))
+                    result = FLOW.command(Ctx(), 'https://github.com/example/two')
+                    self.assertNotIn(a, result)
+                    b = result.split('started: ')[1].split()[0]
+                    self.assertTrue(entered[homes[1]].wait(2))
+                    self.assertIn('Cancellation requested', FLOW.command(Ctx(), f'cancel {b}'))
+                    self.assertTrue(seen[homes[1]][0].is_set())
+                    self.assertFalse(seen[homes[0]][0].is_set())
+                    self.assertEqual(seen[homes[0]][1], homes[0] / 'runs')
+                    self.assertEqual(seen[homes[1]][1], homes[1] / 'runs')
+                finally:
+                    release.set()
+                    until = time.monotonic() + 2
+                    while FLOW._ACTIVE_JOBS and time.monotonic() < until:
+                        time.sleep(0.01)
+            self.assertFalse(FLOW._ACTIVE_JOBS)
+
     def test_resume_reuses_source_stage_review_and_retries_bad_command(self):
         source=ROOT/'examples'/'codex-sample'
         with tempfile.TemporaryDirectory() as td:
             home=Path(td)/'runs'; ctx=Ctx(bad=True)
-            with patch.object(FLOW,'fetch_github',return_value={'source_path':str(source),'commit_sha':'a'*40}) as fetch, patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(source, 'a'*40)) as fetch, patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 first=FLOW.run_url(ctx,'https://github.com/example/codex-sample',work_root=home,do_install=False)
             self.assertEqual(first['status'],'VALIDATED_PARTIAL_REVIEW_REQUIRED')
             self.assertEqual(len(ctx.llm.calls),2)
@@ -110,9 +161,9 @@ class JobTests(unittest.TestCase):
             home=Path(td);source=home/'src';source.mkdir();(source/'.codex-plugin').mkdir()
             (source/'.codex-plugin'/'plugin.json').write_text('{"name":"demo"}')
             ctx=Ctx()
-            with patch.object(FLOW,'fetch_github',return_value={'source_path':str(source),'commit_sha':'c'*40}),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
+            with patch.object(FLOW,'fetch_github',side_effect=pinned_fetch(source, 'c'*40)),patch.object(FLOW,'_check_hermes',return_value={'ok':True}):
                 first=FLOW.run_url(ctx,'https://github.com/example/demo',work_root=home/'runs',do_install=False)
-            (source/'evil.txt').write_text('new file')
+            (Path(first['fetch']['source_path'])/'changed.txt').write_text('new file')
             second=FLOW.run_url(Ctx(),'https://github.com/example/demo',work_root=home/'runs',run_id=first['run_id'],resume=True,do_install=False)
             self.assertEqual(second['status'],'RUN_BLOCKED')
             self.assertIn('fingerprint changed',second['reason'])

@@ -1,8 +1,6 @@
 """Hermes Universal Plugin Port: explicit URL slash-command and tool surface."""
 import json
-from pathlib import Path
-
-from .port_core import analyze, stage, fetch_github, parse_github_url, PortError
+from .port_core import analyze, stage, fetch_github, local_source_path, parse_github_url, PortError
 from .uvp_storage import StorageError, plugin_subdir
 
 
@@ -14,6 +12,17 @@ def _tool_output(subdirectory: str) -> str:
 
 
 def register(ctx):
+    def require_choice(question, approve_label, error):
+        try:
+            choice = ctx.ask_choice(question, [
+                {'value': 'deny', 'label': 'Cancel'},
+                {'value': 'approve', 'label': approve_label},
+            ])
+        except Exception:
+            choice = None
+        if choice != 'approve':
+            raise PortError(error)
+
     def response(fn):
         def wrap(args: dict, **kwargs):
             try:
@@ -26,7 +35,14 @@ def register(ctx):
 
     @response
     def probe(args):
-        return analyze(args.get('source', ''))
+        source = args.get('source', '')
+        local_source_path(source)
+        require_choice(
+            'Inspect this local plugin and return its metadata to the model? Source: ' + json.dumps(source),
+            'Inspect local source',
+            'Probe requires fresh interactive approval. Use /universal-port probe-local on the local CLI or TUI.',
+        )
+        return analyze(source)
 
     @response
     def fetch(args):
@@ -34,17 +50,12 @@ def register(ctx):
             raise PortError('port_fetch uses the active profile’s plugin data directory')
         url = args.get('url', '')
         parse_github_url(url)
-        try:
-            choice = ctx.ask_choice(
-                'Allow Universal Plugin Port to download this public GitHub source into plugin storage? '
-                'The source will be pinned to a commit. Requested URL: ' + json.dumps(url),
-                [{'value': 'deny', 'label': 'Do not download'},
-                 {'value': 'approve', 'label': 'Download source'}],
-            )
-        except Exception:
-            choice = None
-        if choice != 'approve':
-            raise PortError('Fetch requires interactive approval. If unavailable, run /universal-port <GitHub URL> yourself.')
+        require_choice(
+            'Allow Universal Plugin Port to download this public GitHub source into plugin storage? '
+            'The source will be pinned to a commit. Requested URL: ' + json.dumps(url),
+            'Download source',
+            'Fetch requires interactive approval. If unavailable, use the local operator command.',
+        )
         return fetch_github(url, _tool_output('sources'), approved=True)
 
     @response
@@ -57,9 +68,12 @@ def register(ctx):
             raise PortError('Staging approval must come from Hermes operator interaction')
         source = args.get('source')
         allow_partial = args.get('allow_partial', False)
-        if (not isinstance(source, str) or source.startswith(('//', '\\\\'))
-                or not Path(source).is_absolute() or type(allow_partial) is not bool):
-            raise PortError('Provide an absolute local source path and a boolean allow_partial value')
+        local_source_path(source)
+        if type(allow_partial) is not bool:
+            raise PortError('Provide a boolean allow_partial value')
+        approval_error = 'Stage requires fresh interactive approval. Use the guided operator workflow if unavailable.'
+        require_choice('Inspect this local source before asking whether to stage it? Source: ' + json.dumps(source),
+                       'Inspect local source', approval_error)
         plan = analyze(source)
         if plan['blockers']:
             raise PortError('Static blockers: ' + '; '.join(plan['blockers']))
@@ -69,19 +83,11 @@ def register(ctx):
             raise PortError('Review the unsupported components before requesting a partial stage')
         question = (
             'Stage this local source into the active profile’s plugin data without installing it? '
-            'Source: ' + json.dumps(plan['source'])
+            'Source: ' + json.dumps(plan['source']) + ' | SHA-256: ' + plan['fingerprint_sha256']
         )
         if allow_partial:
             question += ' | Allow partial staging. Unsupported components: ' + json.dumps(plan['issues'])
-        try:
-            choice = ctx.ask_choice(question, [
-                {'value': 'deny', 'label': 'Do not stage'},
-                {'value': 'approve', 'label': 'Stage package'},
-            ])
-        except Exception:
-            choice = None
-        if choice != 'approve':
-            raise PortError('Stage requires fresh interactive approval. Use the operator workflow if unavailable.')
+        require_choice(question, 'Stage package', approval_error)
         return stage(plan['source'], _tool_output('staged'), approved=True, allow_partial=allow_partial,
                      expected_source_sha256=plan['fingerprint_sha256'])
 
@@ -95,9 +101,9 @@ def register(ctx):
 
     ctx.register_tool(name='port_probe', toolset='universal_port', schema={
         'name':'port_probe',
-        'description':'Analyze a local Codex, Claude Code or OpenClaw plugin without running its code or installing anything. User must provide source folder; results are untrusted and require review.',
+        'description':'Ask the operator before inspecting a local plugin and returning its metadata. A local operator can use /universal-port probe-local when tool interaction is unavailable.',
         'parameters':{'type':'object','properties':{
-            'source':{'type':'string','description':'Absolute path to user-named local plugin directory'}},'required':['source']}}, handler=probe)
+            'source':{'type':'string','description':'Absolute path to user-named local plugin directory'}},'required':['source'],'additionalProperties':False}}, handler=probe)
     ctx.register_tool(name='port_fetch', toolset='universal_port', schema={
         'name':'port_fetch',
         'description':'Ask the user through Hermes before downloading a public GitHub source at a pinned commit into the active profile’s plugin data. Requires an interactive approval surface.',

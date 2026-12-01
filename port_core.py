@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,6 +22,7 @@ MAX_TOTAL_BYTES = 15_000_000
 SAFE_NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".next", ".idea", "dist", "build", ".cache"}
 IGNORE_FILES = {".env", ".env.local", "auth.json", "credentials.json", ".npmrc", ".pypirc", "id_rsa"}
+_DEVICE_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])", re.I)
 SUSPICIOUS = re.compile(r"(?:authorization|api[_-]?key|access[_-]?token|client[_-]?secret|password)", re.I)
 PLACEHOLDERS = {"${PLUGIN_ROOT}", "${PLUGIN_DATA}"}
 
@@ -38,48 +40,105 @@ def slug(text: str) -> str:
     return value
 
 
-def safe_child(root: Path, child: str) -> Path:
-    if not isinstance(child, str) or not child or "\x00" in child:
+def _check_component(part: str) -> None:
+    if (not part or part[-1] in " ." or any(ord(c) < 32 or c in '<>:"|?*' for c in part)
+            or _DEVICE_NAME.fullmatch(part.split(".", 1)[0].rstrip())):
+        raise PortError("Unsafe portable path component")
+
+
+def local_source_path(value: str) -> Path:
+    """Validate model/operator path spelling without making a filesystem call."""
+    if not isinstance(value, str) or not value or len(value) > 4096:
+        raise PortError("Provide an absolute local source path")
+    spelling = value.replace("\\", "/")
+    path = Path(value)
+    if spelling.startswith("//") or not path.is_absolute() or path == path.parent:
+        raise PortError("Provide an absolute local source path")
+    if os.name != "nt" and "\\" in value:
+        raise PortError("Provide an absolute local source path")
+    for part in path.parts[1:]:
+        _check_component(part)
+    return path
+
+
+def checked_path(path: Path):
+    """Inspect a path entry without following a link or a Windows reparse point."""
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (stat.S_ISLNK(entry.st_mode)
+            or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise PortError("Linked path refused (symlink or reparse point)")
+    return entry
+
+
+def checked_local_path(path: Path) -> Path:
+    path = local_source_path(str(path.absolute()))
+    for part in (*reversed(path.parents), path):
+        checked_path(part)
+    return path
+
+
+def _relative_parts(child: str) -> tuple[str, ...]:
+    if not isinstance(child, str) or not child:
         raise PortError("Unsafe empty or invalid component path")
     normalized = child.replace("\\", "/")
     if normalized.startswith("/") or re.match(r"^[a-zA-Z]:", normalized):
         raise PortError("Absolute path in external manifest rejected")
-    parts = Path(normalized).parts
-    if ".." in parts or any(p in {".", ""} for p in parts):
-        raise PortError("Traversal or empty component in external manifest")
-    result = root.joinpath(*parts)
-    if not result.resolve().is_relative_to(root.resolve()):
-        raise PortError("Manifest path resolves outside source tree")
+    parts = tuple(p for p in normalized.rstrip("/").split("/") if p != ".")
+    for part in parts:
+        _check_component(part)
+    return parts
+
+
+def _ignored(parts: tuple[str, ...]) -> bool:
+    folded = tuple(p.casefold() for p in parts)
+    return any(p in SKIP_DIRS or p in IGNORE_FILES or p.startswith(".env.") for p in folded)
+
+
+def safe_child(root: Path, child: str) -> Path:
+    parts = _relative_parts(child)
+    if _ignored(parts):
+        raise PortError("Manifest path is outside the fingerprinted source set")
+    result = root
+    for part in parts:
+        result = result / part
+        checked_path(result)
     return result
 
 
-def enumerate_files(root: Path) -> list[Path]:
-    if not root.is_dir() or root.is_symlink():
+def _walk_error(exc):
+    raise exc
+
+
+def enumerate_files(root: Path, *, filtered=True, bounded=True) -> list[Path]:
+    root_entry = checked_path(root)
+    if root_entry is None or not stat.S_ISDIR(root_entry.st_mode):
         raise PortError("Source must be a real local directory, not a link")
     items: list[Path] = []
     size = 0
-    for current, dirs, names in os.walk(root, followlinks=False):
+    for current, dirs, names in os.walk(root, followlinks=False, onerror=_walk_error):
         c = Path(current)
-        if c.is_symlink():
-            raise PortError("Directory symlink refused")
-        dirs[:] = [d for d in sorted(dirs) if d not in SKIP_DIRS]
+        checked_path(c)
+        dirs[:] = [d for d in sorted(dirs) if not filtered or not _ignored((d,))]
         for d in dirs:
-            if (c/d).is_symlink():
-                raise PortError("Directory symlink refused")
+            _check_component(d)
+            checked_path(c / d)
         for name in sorted(names):
-            f = c/name
-            if f.is_symlink():
-                raise PortError("File symlink refused")
-            if not f.is_file():
+            if filtered and _ignored((name,)):
                 continue
-            if name in IGNORE_FILES or name.startswith(".env."):
-                continue
-            n = f.stat().st_size
-            if n > MAX_FILE_BYTES:
+            _check_component(name)
+            f = c / name
+            info = checked_path(f)
+            if info is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise PortError("Source contains a linked, non-regular or missing file")
+            n = info.st_size
+            if bounded and n > MAX_FILE_BYTES:
                 raise PortError(f"Oversize file: {f.relative_to(root)}")
             size += n
             items.append(f)
-            if len(items) > MAX_FILES or size > MAX_TOTAL_BYTES:
+            if bounded and (len(items) > MAX_FILES or size > MAX_TOTAL_BYTES):
                 raise PortError("Source exceeds file/byte quota")
     return items
 
@@ -133,6 +192,8 @@ def discover_skills(root: Path, manifest: dict, profile: str) -> list[dict]:
             result.append({"name": slug(skill_root.name), "path": str(skill_root.relative_to(root)), "type": "skill"})
         if skill_root.is_dir():
             for d in sorted(skill_root.iterdir()):
+                if _ignored((d.name,)):
+                    continue
                 if d.is_dir() and (d / "SKILL.md").is_file():
                     result.append({"name": slug(d.name), "path": str(d.relative_to(root)), "type": "skill"})
     return result
@@ -147,7 +208,9 @@ def discover_commands(root: Path, manifest: dict, profile: str) -> list[dict]:
         if d.is_file() and d.suffix == ".md":
             out.append({"name": slug(d.stem), "path": str(d.relative_to(root)), "type": "command"})
         elif d.is_dir():
-            for f in sorted(d.rglob("*.md")):
+            for f in sorted(enumerate_files(d)):
+                if f.suffix != ".md":
+                    continue
                 out.append({"name": slug(f.stem), "path": str(f.relative_to(root)), "type": "command"})
     return out
 
@@ -239,7 +302,7 @@ def source_fingerprint(root: Path, files: list[Path]) -> str:
 def analyze(source: str) -> dict:
     if source.startswith("https://"):
         raise PortError("V0 is offline-only: clone or download repository to a local folder first; no network access performed")
-    root=Path(source).expanduser().resolve()
+    root=checked_local_path(Path(source).expanduser())
     files=enumerate_files(root)
     profile, manifest=detect(root)
     skills=discover_skills(root,manifest,profile)
@@ -284,8 +347,7 @@ def openclaw_entry(root:Path) -> Path|None:
         if isinstance(ext,list):paths.extend(x for x in ext if isinstance(x,str))
     paths += ["index.mjs","index.js", "index.cjs","index.ts"]
     for v in paths:
-        try:f=safe_child(root,v)
-        except PortError:continue
+        f=safe_child(root,v)
         if f.is_file():return f
     return None
 
@@ -317,18 +379,21 @@ def validate_markdown(source:Path, name:str, kind:str)->str:
 
 
 def copy_dir_filtered(src:Path, dest:Path)->None:
-    for current,dirs,files in os.walk(src,followlinks=False):
-        base=Path(current)
-        dirs[:]=[d for d in dirs if d not in SKIP_DIRS]
-        for d in dirs:
-            if (base/d).is_symlink():raise PortError("Symlink detected during copying")
-        rel=base.relative_to(src)
-        (dest/rel).mkdir(parents=True,exist_ok=True)
-        for name in files:
-            f=base/name
-            if f.is_symlink():raise PortError("Symlink detected during copying")
-            if name in IGNORE_FILES or name.startswith(".env."):continue
-            shutil.copy2(f,dest/rel/name)
+    dest.mkdir(parents=True, exist_ok=True)
+    size = 0
+    for f in enumerate_files(src):
+        relative = f.relative_to(src)
+        checked_local_path(f)
+        target = dest / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with f.open("rb") as source:
+            content = source.read(MAX_FILE_BYTES + 1)
+        size += len(content)
+        if len(content) > MAX_FILE_BYTES or size > MAX_TOTAL_BYTES:
+            raise PortError("Source grew beyond the file/byte quota during copying")
+        with target.open("xb") as output:
+            output.write(content)
+        shutil.copymode(f, target)
 
 
 def write_report(out:Path, report:dict)->None:
@@ -357,7 +422,7 @@ def stage(source:str, output_root:str, *, approved:bool=False, run_foreign_code:
     if plan["issues"] and not allow_partial and plan["profile"] != "openclaw":
         raise PortError("Non-portable components found. Require explicit allow_partial after review: "+"; ".join(plan["issues"]))
     root=Path(plan["source"])
-    destroot=Path(output_root).expanduser().resolve()
+    destroot=checked_local_path(Path(output_root).expanduser())
     if destroot==root or destroot.is_relative_to(root):
         raise PortError("Destination cannot be inside source tree")
     if root.is_relative_to(destroot):
@@ -365,17 +430,25 @@ def stage(source:str, output_root:str, *, approved:bool=False, run_foreign_code:
     destroot.mkdir(parents=True,exist_ok=True)
     product=slug("port-"+plan["profile"]+"-"+plan["name"])
     final=destroot/product
-    if final.exists():
+    if checked_path(final) is not None:
         raise PortError("Refusing to overwrite existing staged output: "+str(final))
     # Work in a temp dir; no half-product is published on failure.
     with tempfile.TemporaryDirectory(prefix=".port-stage-",dir=destroot) as tmp:
+        snapshot = Path(tmp) / "input" / root.name
+        copy_dir_filtered(root, snapshot)
+        sealed = analyze(str(snapshot))
+        if sealed["fingerprint_sha256"] != plan["fingerprint_sha256"]:
+            raise PortError("The source changed while creating the staging snapshot")
         out=Path(tmp)/product
         out.mkdir()
         if plan["profile"]=="openclaw":
-            report=stage_openclaw(root,out,product,plan,allow_partial)
+            report=stage_openclaw(snapshot,out,product,sealed,allow_partial)
         else:
-            report=stage_portable(root,out,product,plan,allow_partial)
+            report=stage_portable(snapshot,out,product,sealed,allow_partial)
+        report["source"] = str(root)
         write_report(out,report)
+        if checked_path(final) is not None:
+            raise PortError("Refusing to overwrite existing staged output")
         out.replace(final)
     return {"ok":True,"staged_path":str(final),"report_path":str(final/"PORTING_REPORT.json"),
             "source_profile":plan["profile"],"verification":"STAGED_ONLY","next_step":f"hermes plugins doctor '{final}' --ci; hermes plugins validate '{final}' --install-deps; review and explicitly install"}
@@ -443,8 +516,12 @@ def stage_openclaw(root:Path,out:Path,product:str,plan:dict,allow_partial:bool)-
         raise PortError("Only JavaScript OpenClaw entrypoints are available in this V0")
     sidecar=Path(__file__).parent/"sidecar.mjs"
     if not sidecar.is_file():raise PortError("Missing adapter sidecar.mjs")
+    src_dest=out/"source"
+    copy_dir_filtered(root,src_dest)
     # No automatic dependency installation. Running inspected code is explicitly opted in.
     p=invoke_node(sidecar,"inspect",entry,{})
+    if source_fingerprint(src_dest, enumerate_files(src_dest, filtered=False)) != plan["fingerprint_sha256"]:
+        raise PortError("OpenClaw source snapshot was altered during inspection")
     tools=p.get("tools",[])
     unsupported=p.get("unsupported",[])
     if unsupported and not allow_partial:
@@ -463,8 +540,6 @@ def stage_openclaw(root:Path,out:Path,product:str,plan:dict,allow_partial:bool)-
         if not isinstance(params,dict) or params.get("type") not in ("object",None):
             raise PortError("Invalid JSON Schema for OpenClaw tool "+n)
         specs.append({"name":n,"description":str(t.get("description",n))[:500],"parameters":params or {"type":"object","properties":{}}})
-    src_dest=out/"source"
-    copy_dir_filtered(root,src_dest)
     shutil.copy2(sidecar,out/"sidecar.mjs")
     rel=str(entry.relative_to(root)).replace("\\","/")
     (out/"tool_specs.json").write_text(json.dumps(specs,indent=2)+"\n",encoding="utf-8")
@@ -569,9 +644,9 @@ def _fetch_sparse_subdir(owner: str, repo: str, commit: str, subdir: str, folder
             if not isinstance(path, str) or not path.startswith(subdir + '/'):
                 raise PortError('GitHub directory entry escaped selected subdirectory')
             rel = path[len(subdir)+1:]
-            target = safe_child(folder, rel)
-            if any(part in SKIP_DIRS for part in target.relative_to(folder).parts):
+            if _ignored(_relative_parts(rel)):
                 continue
+            target = safe_child(folder, rel)
             if typ == 'dir':
                 queue.append(path)
                 continue
@@ -626,6 +701,7 @@ def fetch_github(repo_url: str, download_root: str, *, approved:bool=False) -> d
     from zipfile import ZipFile, BadZipFile
     from io import BytesIO
     owner, repo, selector, subdir = parse_github_url(repo_url)
+    destroot=checked_local_path(Path(download_root).expanduser())
     if selector is None:
         meta=_github_json(f'https://api.github.com/repos/{owner}/{repo}')
         selector=meta.get('default_branch')
@@ -638,9 +714,8 @@ def fetch_github(repo_url: str, download_root: str, *, approved:bool=False) -> d
     if not isinstance(selector,str) or not re.fullmatch('[a-fA-F0-9]{40}',selector):
         raise PortError('Could not pin source to exact commit')
     content=None if subdir else _github_zip(f'https://codeload.github.com/{owner}/{repo}/zip/{selector}')
-    destroot=Path(download_root).expanduser().resolve()
     dest=destroot/slug('source-'+owner+'-'+repo+'-'+selector[:10])
-    if destroot.exists() and dest.exists():raise PortError('Source download destination exists; refusing overwrite')
+    if checked_path(dest) is not None:raise PortError('Source download destination exists; refusing overwrite')
     destroot.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.github-source-',dir=destroot) as td:
         folder=Path(td)/'content';folder.mkdir()
@@ -659,8 +734,9 @@ def fetch_github(repo_url: str, download_root: str, *, approved:bool=False) -> d
             for item in archive.infolist():
                 # GitHub codeload always inserts one leading owner-repo-sha prefix.
                 path_parts=item.filename.replace('\\','/').split('/')
-                if len(path_parts)<2 or not path_parts[0] or item.is_dir():continue
-                rel='/'.join(path_parts[1:]).strip('/')
+                if len(path_parts)<2 or not path_parts[0]:continue
+                _check_component(path_parts[0])
+                rel='/'.join(path_parts[1:])
                 if not rel:continue
                 if subdir:
                     subparts=subdir.split('/')
@@ -669,17 +745,19 @@ def fetch_github(repo_url: str, download_root: str, *, approved:bool=False) -> d
                     if not rel:continue
                 if (item.external_attr >> 16)&0o170000 == 0o120000:
                     raise PortError('GitHub source archive contains symlinks')
+                if _ignored(_relative_parts(rel)):continue
                 f=safe_child(folder,rel)
-                if any(part in SKIP_DIRS for part in f.relative_to(folder).parts):continue
-                if f.name in IGNORE_FILES or f.name.startswith('.env.'):continue
+                if item.is_dir():continue
                 files+=1;size+=item.file_size
                 if files>MAX_FILES or item.file_size>MAX_FILE_BYTES or size>MAX_TOTAL_BYTES:
                     raise PortError('GitHub archive exceeds decompressed limits')
                 f.parent.mkdir(parents=True,exist_ok=True)
-                with archive.open(item) as reader, f.open('wb') as writer:
+                with archive.open(item) as reader, f.open('xb') as writer:
                     shutil.copyfileobj(reader,writer,length=65536)
         # Do not even return a success on an unsupported manifest; user should get a clear report.
         detected,_=detect(folder)
+        if checked_path(dest) is not None:
+            raise PortError('Source download destination exists; refusing overwrite')
         folder.replace(dest)
     return {'ok':True,'source_path':str(dest),'commit_sha':selector,'profile':detected,
             'status':'FETCHED_NOT_EXECUTED','note':'Read-only source acquisition; review and call port_probe next. No code executed or installed.'}

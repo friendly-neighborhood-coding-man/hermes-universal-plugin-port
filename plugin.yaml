@@ -1,7 +1,11 @@
 name: universal-plugin-port
 version: 0.6.0
 requires_hermes: ">=0.22.7"
-description: Experimental UVP v0.6.0. Preserves v0.5 bounded arXiv and preview tools, and adds P6 inert foreign-skill staging CLI, exact-delta AI candidate review, local per-domain default preferences, installed-Skill preflight and a no-execution three-skill recipe. No automatic foreign execution or installation.
+description: >-
+  Inspect and stage foreign packages with fresh operator approval and profile-scoped storage.
+  Local Hermes CLI or TUI approval gates URL conversion, OpenClaw inspection and installation.
+  OpenClaw JavaScript inspection is unsandboxed. Foreign role previews are offline and live
+  delegation is excluded. Optional arXiv access is off by default and scoped to the active profile.
 provides_tools:
   - port_probe
   - port_fetch
