@@ -16,7 +16,7 @@ Registered source tools require permission from Hermes before reading local file
 
 URL launch, resume, OpenClaw inspection, and portable installation require a verified local Hermes CLI or TUI. URL launch and resume ask about GitHub access and possible model charges. OpenClaw runs unsandboxed after its separate source-specific approval. File snapshots bind the package bytes supplied to staging or inspection. They do not constrain Node's other host access or eliminate filesystem races with another local writer.
 
-The Catalog release keeps foreign role previews and historical evidence as static data. The live delegation experiment is under tests and is absent from the registered execution surface. Profile settings, job state, preferences, staging and receipts are scoped to the active profile. The optional arXiv request uses an explicit per-profile opt-in and fresh local approval.
+The Catalog release keeps foreign role previews and historical evidence as static data. The [historical source archive](docs/HISTORICAL_RESEARCH.md) preserves live delegation, isolation and private-API research drivers outside the installable Catalog tree. Profile settings, job state, preferences, staging and receipts are scoped to the active profile. The optional arXiv request uses an explicit per-profile opt-in and fresh local approval.
 
 ## Reporting
 

@@ -4,9 +4,9 @@
 
 - Hermes tool calls often have no interactive choice surface. UVP denies those requests. Local operators can inspect via `probe-local` or use the standalone guided workflow.
 - OpenClaw inspection remains unsandboxed. The approved fingerprint covers the retained source snapshot. External dependencies, host access, and files written by an unsandboxed process remain outside that guarantee. File checks assume the operator controls the staging directory.
-- The live delegation experiment is test-only. Foreign role and argument previews show static evidence and do not demonstrate delegated runtime behavior.
+- The live delegation experiment is archived outside the installable tree. Foreign role and argument previews show static evidence and do not demonstrate delegated runtime behavior.
 - Local P6 patch commands can read an operator-selected stage outside plugin data. Their prompts show that exact path and whether the action uses a model or changes staged files.
-- Scanner results depend on the Hermes revision. The test-only isolation harness can still trigger a caution. Historical diagnostic scripts also produce private-API advisories. Exact results and test counts belong to the verified pin's external review package.
+- Scanner results depend on the Hermes revision. The earlier caution for the isolation harness and private-API advisories concerned executables in the [historical source archive](docs/HISTORICAL_RESEARCH.md). The verified pin’s external review package records the current findings and counts.
 
 ## Historical adapter release v0.4.3
 

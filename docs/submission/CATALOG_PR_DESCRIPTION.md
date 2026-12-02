@@ -15,7 +15,7 @@ Hermes registers `port_probe`, `port_fetch`, `port_stage`, and `uvp_route`, plus
 - OpenClaw inspection requires separate local approval for the repository, commit, entry file, and source fingerprint, and executes unsandboxed JavaScript through Node. Install requires a separate local confirmed command, copies an eligible validated portable package to the active profile, and leaves it disabled.
 - P6 patch commands show the full operator-selected stage path, which can be outside plugin data. Their choices disclose a bounded model call or a staged file edit, respectively. Preferences and new arXiv receipts use the active profile's plugin data. Legacy preferences remain a read-only fallback and historical receipts stay in place.
 - The arXiv slash command requires boolean `arxiv_enabled` in the active plugin's profile settings through `ctx.get_config()`, a local CLI or TUI, a request digest, and fresh approval for one bounded GET. The environment variable from the older implementation has no effect.
-- UVP stores no credentials and has no telemetry or self-updater. Some historical operator diagnostics use private Hermes APIs. The verification record should report those advisories and any caution for the test-only isolation experiment.
+- UVP stores no credentials and has no telemetry or self-updater. The [historical source archive](../HISTORICAL_RESEARCH.md) preserves the research harnesses and private-API diagnostics separately from the installable tree. The external verification record reports the scanner results for the exact pin.
 
 ## Historical evidence
 

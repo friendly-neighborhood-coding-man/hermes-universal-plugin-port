@@ -43,7 +43,7 @@ There is **no working-directory confinement**: `--in DIR` sets the cwd and nothi
 
 ## 3. Probe (non-destructive, scratch directory only)
 
-The probe used the runtime venv's Python, `HERMES_HOME` set to the disposable home, and the real `tools.file_tools.write_file_tool` with an `inside` and an `outside` sibling directory under the session scratch dir. Script: `docs/evidence/p6-final-review/permtest/probe_write.py`.
+The probe used the runtime venv's Python, `HERMES_HOME` set to the disposable home, and the real `tools.file_tools.write_file_tool` with an `inside` and an `outside` sibling directory under the session scratch dir. Archived probe source: `docs/evidence/p6-final-review/permtest/probe_write.py` in the [historical source archive](../HISTORICAL_RESEARCH.md).
 
 | Case | `HERMES_WRITE_SAFE_ROOT` unset | set to `inside` |
 |---|---|---|

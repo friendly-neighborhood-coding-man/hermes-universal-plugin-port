@@ -1,5 +1,7 @@
 # P6 v0.6.0: operator runbook
 
+This runbook records the November 2026 pilot. Its executable research drivers are preserved in the [historical source archive](HISTORICAL_RESEARCH.md). For the Catalog candidate, use the exact-pin verification record and Hermes’s supported validation and Doctor commands.
+
 ## Status as of 2026-11-11
 
 | Step | Result | Evidence |
@@ -169,7 +171,7 @@ python compat_cli.py check-candidates --stage <stagedPath>
 
 This reads the stage only. It writes mapped review candidates and `COMPAT_REPORT.json`/`.md` into a NEW directory. Run 001 report: `docs/evidence/p6-compat-run-001/`.
 
-## 7. Install the verbatim stage and verify runtime resolution (no model calls)
+## 7. Historical verbatim-stage installation and runtime resolution (no model calls)
 
 Use the disposable home's own Hermes interpreter (`installs\<id>\environments\<env>\venv\Scripts\python.exe`):
 

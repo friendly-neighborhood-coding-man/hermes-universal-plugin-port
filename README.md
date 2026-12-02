@@ -106,14 +106,14 @@ The pinned foreign target is Anthropic's Claude/Cowork product-management packag
 - **Runtime checks** in a disposable Hermes home (v0.22.7): namespaced registration, `skill_view` resolution, refusal of `..` traversal and slash-argument delivery all PASS.
 - **One three-Skill Hermes run** loaded all three ported Skills and wrote three artifacts. It is accepted as functional execution evidence.
 - **Cross-host semantic equivalence: NOT ESTABLISHED.** See the [final review reports](docs/final-review/).
-- **Historical UVP validation** passed at `3bd461d`. The Catalog pin and its exact test and scanner results are recorded with the external review package. Current Hermes scanners may still flag the test-only isolation experiment and historical private-API diagnostics. [Final review ledger](docs/final-review/FINAL_REVIEW_LEDGER.md)
+- **Historical UVP validation** passed at `3bd461d`. The Catalog pin and its exact test and scanner results are recorded with the external review package. The isolation executables and private-API research drivers are preserved in the [historical source archive](docs/HISTORICAL_RESEARCH.md), outside the Catalog tree. [Final review ledger](docs/final-review/FINAL_REVIEW_LEDGER.md)
 
 ### Feature status
 
 | Status | Features |
 |---|---|
 | **IMPLEMENTED** (tested; on by default where applicable) | Inert pinned staging with byte-preserved originals; unsupported-capability reporting (`SKILLS_ONLY_PARTIAL`); deterministic compatibility engine (`compat_engine.py`) with registry evidence pins; candidate promotion gate + rejected-candidate ledger; P6.12 install / update / rollback / removal for disposable homes (`install_ops.py`, exercised with the real Hermes CLI); P6.13 guided CLI (`uvp_guided.py`) and deterministic package adaptation (`adapt_package.py`: R-C001 usage lines, RES-LOCAL-1 resource localization) |
-| **EXPERIMENTAL** (tested as library, callbacks or a TEST-ONLY harness; not registered by `register()`) | P6.7 semantic review loop (deterministic evaluator; LLM NLI evaluator: one bounded paid run, diagnostic only); P6.8/P6.12 authenticated Skill-continuity handoff (`skill_continuity.py`); P6.9 Safebox (**POLICY_ONLY / NOT_ISOLATED**, 3 confirmed bypasses) and P6.12 isolated task (**LIMITED_WORKLOAD_ISOLATION**) under [the test-only experiments](tests/experimental/); P6.11 routing + digest-validated lazy loading (`lazy_routing.py`) |
+| **EXPERIMENTAL** (tested as library, callbacks or a TEST-ONLY harness; not registered by `register()`) | P6.7 semantic review loop (deterministic evaluator; LLM NLI evaluator: one bounded paid run, diagnostic only); P6.8/P6.12 authenticated Skill-continuity handoff (`skill_continuity.py`); P6.9 Safebox (**POLICY_ONLY / NOT_ISOLATED**, 3 confirmed bypasses) and P6.12 isolated task (**LIMITED_WORKLOAD_ISOLATION**) in the [historical source archive](docs/HISTORICAL_RESEARCH.md); P6.11 routing + digest-validated lazy loading (`lazy_routing.py`) |
 | **NOT_VERIFIED** | Cross-host semantic equivalence; OS isolation of the LLM, Hermes or Skill instruction delivery; billed-token cost savings (no offline tokenizer). Current-pin GitHub-hosted CI belongs to the Catalog review. |
 | **ROADMAP** | Connector/OAuth porting; hooks/agents/commands porting; interactive E2E and a Claude-side baseline; automatic multi-Skill orchestration; general cross-agent migration |
 
@@ -128,7 +128,7 @@ Components on branch `feat/uvp-p6-foreign-multiskill`:
 - `/uvp --p6-defaults` and `--p6-defaults-undo`: each domain asks separately; only installed Skill names are eligible; persistent mapping is reversible and never grants runtime permissions.
 - `/uvp --p6-recipe`: outputs a prompt to submit in a new user turn; **does not** perform skill_view calls or claim execution.
 - `compat_engine.py` / `compat_cli.py` and the `compat_rules.json` registry: deterministic 1:1 and composition mappings first, residual extraction next, and the approval-gated AI fallback last.
-- `scripts/probe_hermes_target.py` / `scripts/p6_runtime_verify.py`: offline Hermes target probe and in-process runtime resolution checks (no model calls).
+- The original target probe and runtime resolution drivers are recorded in the [historical source archive](docs/HISTORICAL_RESEARCH.md).
 
 **Still incomplete:**
 - the guided installer (`uvp_guided.py`) covers the one pinned package only;

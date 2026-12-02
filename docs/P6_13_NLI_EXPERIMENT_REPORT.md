@@ -2,7 +2,7 @@
 
 **Status: EXECUTED once on 2026-11-11 under the operator's bound: `claude-opus-5-5`, at most 6 calls, at most $0.50.**
 
-Evidence: `docs/evidence/p6-13/nli-experiment-001/RESULT.json` and the three fixture files. Driver: `scripts/p613_nli_experiment.py`.
+Evidence: `docs/evidence/p6-13/nli-experiment-001/RESULT.json` and the three fixture files. Archived driver: `scripts/p613_nli_experiment.py` in the [historical source archive](HISTORICAL_RESEARCH.md).
 
 **Outcome: diagnostic only.** No repair candidate is supported. Nothing was applied. Run-001 evidence is unchanged; the hash pins were re-verified on load. Permissions were not altered.
 

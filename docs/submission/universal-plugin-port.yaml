@@ -16,7 +16,6 @@ readme: true
 platforms: []
 known_issues:
   - "Cross-host semantic equivalence is unestablished. The pilot is SKILLS_ONLY_PARTIAL."
-  - "Test-only isolation and historical private-API diagnostics can produce validator advisories."
   - "OpenClaw inspection runs unsandboxed. Model-tool calls fail closed when the host has no choice surface."
 capabilities:
   provides_tools:

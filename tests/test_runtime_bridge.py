@@ -13,7 +13,6 @@ PKG=importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name]=PKG
 SPEC.loader.exec_module(PKG)
 from universal_port_bridge_testpkg import port_flow as FLOW, runtime_bridge as BR, port_core as CORE, host_capabilities as H
-from universal_port_bridge_testpkg.tests.experimental import delegate_bridge as EXP
 
 class Context:
     def __init__(self,choice='run', result='{"results":[{"status":"completed","summary":"Review done"}]}'):
@@ -49,12 +48,6 @@ class BridgeTests(unittest.TestCase):
         (self.run/'RUN_REPORT.json').write_text(json.dumps(self.report),encoding='utf-8')
         self.request='Analyze this provided code without changes.'
 
-    def test_live_delegate_needs_extra_explicit_risk_acknowledgement(self):
-        c=Context()
-        with self.assertRaisesRegex(Exception,'allow-inherited-tools'):
-            EXP.run_agent(c,self.run_id,'reviewer',self.request,work_root=self.root)
-        self.assertEqual(c.calls,[])
-
     def test_preview_no_dispatch_and_identity(self):
         out=BR.preview_agent(self.run_id,'reviewer',self.request,work_root=self.root)
         self.assertEqual(out['agent_name'],'reviewer')
@@ -83,52 +76,6 @@ class BridgeTests(unittest.TestCase):
         summary=BR.bridge_evidence(self.run_id,work_root=self.root)
         self.assertFalse(summary['semantic_parity_verified'])
         self.assertEqual(summary['events'],[])
-
-    def test_refusal_never_calls_model_or_creates_approval_file(self):
-        c=Context(choice='cancel')
-        result=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
-        self.assertEqual(result['status'],'DENIED_OR_UNAVAILABLE')
-        self.assertFalse(result['dispatched']);self.assertEqual(c.calls,[])
-        self.assertFalse((self.run/'BRIDGE_EVIDENCE').exists())
-
-    def test_unavailable_choice_fail_closed(self):
-        c=type('ContextWithoutInteractivePicker',(),{
-            'session_surface':lambda self: 'cli',
-            'dispatch_tool':lambda self,*args: self.fail_test()})()
-        result=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
-        self.assertFalse(result['dispatched'])
-
-    def test_approved_calls_one_real_delegate_task_and_writes_hash_evidence(self):
-        c=Context()
-        r=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
-        self.assertEqual(r['status'],'DISPATCH_RETURNED');self.assertEqual(len(c.calls),1)
-        name,payload=c.calls[0]
-        self.assertEqual(name,'delegate_task')
-        self.assertEqual(len(payload['tasks']),1)
-        self.assertNotIn('toolsets',payload['tasks'][0])
-        self.assertEqual(payload['tasks'][0]['role'],'leaf')
-        self.assertEqual(payload['background'],True)
-        self.assertIn('<foreign_role>',payload['tasks'][0]['context'])
-        self.assertIn(self.request,payload['tasks'][0]['context'])
-        rows=[json.loads(p.read_text()) for p in (self.run/'BRIDGE_EVIDENCE').glob('*.json')]
-        self.assertEqual({x['status'] for x in rows},{'APPROVED_BEFORE_DISPATCH','DISPATCH_RETURNED'})
-        self.assertTrue(all(x['semantic_parity_verified'] is False for x in rows))
-        self.assertNotIn(self.request, json.dumps(rows))
-        self.assertTrue(Path(r['approval_evidence_path']).exists())
-        evidence=BR.bridge_evidence(self.run_id,work_root=self.root)
-        self.assertEqual(len(evidence['events']),2)
-        self.assertFalse(evidence['semantic_parity_verified'])
-
-    def test_source_changes_during_choice_are_rejected(self):
-        c=Context()
-        def mutate(q, choices):
-            (self.src/'agents'/'reviewer.md').write_text('changed',encoding='utf-8')
-            return 'run'
-        c.ask_choice=mutate
-        with self.assertRaisesRegex(Exception,'fingerprint'):
-            EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
-        self.assertEqual(c.calls,[])
-        self.assertFalse(EXP._BRIDGE_ACTIVE)
 
     def test_legacy_run_audit_restores_inert_reference_without_model(self):
         ref=self.pkg/'references'/'foreign-agent-source'/'reviewer.md'
@@ -166,14 +113,6 @@ class BridgeTests(unittest.TestCase):
             with FLOW._ACTIVE_LOCK:
                 FLOW._ACTIVE_JOBS.pop((self.root.absolute(), self.run_id),None)
 
-    def test_tool_failure_does_not_claim_success_or_retry(self):
-        c=Context(result=TimeoutError('details private'))
-        result=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
-        self.assertEqual(result['status'],'DISPATCH_ERROR_OR_UNKNOWN')
-        self.assertEqual(result['dispatched'],'unknown')
-        self.assertEqual(len(c.calls),1)
-        self.assertNotIn('details private',json.dumps(result))
-
     def test_command_grammar_and_denial(self):
         with patch.object(FLOW,'_work_root',return_value=self.root):
             c=Context(choice='cancel')
@@ -181,8 +120,6 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(out['agent_name'],'reviewer')
             out=json.loads(FLOW.command(c,f'args-preview {self.run_id} check -- main --skip-tests'))
             self.assertEqual(out['argv'],['main','--skip-tests'])
-            out=EXP.run_agent(c,self.run_id,'reviewer',self.request,allow_inherited_tools=True,work_root=self.root)
-            self.assertFalse(out['dispatched'])
             self.assertEqual(c.calls,[])
             self.assertNotIn('delegate-run', FLOW.command(c, 'help'))
             blocked=FLOW.command(c,f'delegate-run {self.run_id} reviewer --allow-inherited-tools -- {self.request}')
