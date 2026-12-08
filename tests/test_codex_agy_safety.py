@@ -28,6 +28,7 @@ from uvp_agy_safety_pkg import uvp_p6_stage as stage_mod  # noqa: E402
 COMMIT = "b" * 40
 CANARY = b"UVP-OUTSIDE-CANARY-7f3a"
 SKILL = b"---\nname: hello\ndescription: Fixture\n---\nRead the notes.\n"
+INLINE = b"Run !`id` now.\n"  # Hermes inline-shell syntax
 
 
 def _link_dir(link: Path, target: Path) -> bool:
@@ -313,6 +314,86 @@ class ClaudePathBehaviourTests(SafetyBase):
             stage_mod.stage_claude_skill_bundle(str(self.src), str(self.out), approved=True,
                                                 allow_partial=True, declared_source_commit=COMMIT)
         self.assertFalse(self.out.exists() and any(self.out.iterdir()))
+
+
+class ReauditFindingTests(SafetyBase):
+    def test_inline_shell_review_reads_the_hashed_bytes(self):
+        # B-01: hashed bytes carry inline shell; a later review read sees a
+        # clean copy. The review must be bound to the hashed bytes.
+        self.manifest("antigravity")
+        skill = self.add("skills/hello/SKILL.md", SKILL + INLINE)
+        clean = SKILL
+        real = Path.read_bytes
+        reads = []
+
+        def swapped(path):
+            data = real(path)
+            if Path(path) == skill.resolve() or Path(path) == skill:
+                reads.append(1)
+                if len(reads) >= 3:  # fingerprint, hashes, then the review read
+                    return clean
+            return data
+
+        with mock.patch.object(Path, "read_bytes", swapped):
+            self.assert_refused("antigravity", "Source changed")
+
+    def test_inline_shell_in_hashed_bytes_refused(self):
+        self.manifest("codex")
+        self.add("skills/hello/SKILL.md", SKILL + INLINE)
+        self.assert_refused("codex", "inline-shell")
+
+    def test_inert_names_are_matched_by_file_type(self):
+        # B-02: name stems do not make executables or folders inert.
+        self.manifest("antigravity")
+        self.add("skills/hello/SKILL.md", SKILL)
+        listed = ["README.sh", "license.py", "security", "changelog",
+                  "assets/payload.exe", ".claude-plugin/hooks.json"]
+        for rel in ("README.sh", "license.py", "security/run.sh", "security/hooks.json",
+                    "changelog/x.js", "assets/payload.exe", ".claude-plugin/hooks.json"):
+            self.add(rel)
+        for rel in ("README.md", "LICENSE", "CHANGELOG.md", "assets/logo.svg",
+                    ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+            self.add(rel)
+        self.assert_refused("antigravity", "outside the staged skills", allow_partial=False)
+        result = self.stage("antigravity")
+        report = json.loads((Path(result["staged_path"]) / "PORTING_REPORT.json").read_text("utf-8"))
+        line = next(i for i in report["unsupported_source_components"] if "outside the staged skills" in i)
+        entries = line.split(": ", 1)[1].split(", ")
+        self.assertEqual(sorted(entries, key=str.casefold), sorted(listed, key=str.casefold))
+
+    def test_docs_and_manifest_metadata_stay_quiet(self):
+        self.manifest("antigravity")
+        self.add("skills/hello/SKILL.md", SKILL)
+        for rel in ("README.md", "LICENSE", "assets/logo.svg", ".codex-plugin/plugin.json",
+                    ".claude-plugin/marketplace.json", ".gitignore"):
+            self.add(rel)
+        self.assertEqual(self.stage("antigravity", allow_partial=False)["status"], "STAGED_UNVERIFIED")
+
+    def test_claude_source_through_linked_parent_refused(self):
+        # B-03: the Claude/Cowork path now shares the catalog path checks.
+        self.add(".claude-plugin/plugin.json", json.dumps({"name": "kit"}))
+        self.add("skills/hello/SKILL.md", SKILL)
+        via = self.base / "via"
+        if not _link_dir(via, self.base / "source"):
+            self.skipTest("cannot create a directory link here")
+        self.addCleanup(lambda: os.rmdir(via) if os.name == "nt" else via.unlink())
+        with self.assertRaises(PortError):
+            stage_mod.stage_claude_skill_bundle(str(via), str(self.out), approved=True,
+                                                allow_partial=True, declared_source_commit=COMMIT)
+        self.assertFalse(self.out.exists())
+
+    def test_claude_dotdot_paths_refused(self):
+        self.add(".claude-plugin/plugin.json", json.dumps({"name": "kit"}))
+        self.add("skills/hello/SKILL.md", SKILL)
+        dotted_src = str(self.base / "outside" / ".." / "source")
+        with self.assertRaises(PortError):
+            stage_mod.stage_claude_skill_bundle(dotted_src, str(self.out), approved=True,
+                                                allow_partial=True, declared_source_commit=COMMIT)
+        dotted_out = str(self.base / "outside" / ".." / "out")
+        with self.assertRaises(PortError):
+            stage_mod.stage_claude_skill_bundle(str(self.src), dotted_out, approved=True,
+                                                allow_partial=True, declared_source_commit=COMMIT)
+        self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":

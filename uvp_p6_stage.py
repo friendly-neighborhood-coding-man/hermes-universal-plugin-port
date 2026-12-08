@@ -33,9 +33,10 @@ _EXTRA_HOST_TOKENS = ("${PLUGIN_ROOT}", "${PLUGIN_DATA}", "${CODEX_PLUGIN_ROOT}"
 # registered skill folder is listed as untrusted (it can be read or run).
 _DOC_SUFFIXES = frozenset({".md", ".markdown", ".txt", ".rst", ".png", ".jpg", ".jpeg",
                            ".gif", ".svg", ".webp", ".csv"})
-_INERT_ROOT = frozenset({".codex-plugin", ".antigravity-plugin", ".claude-plugin",
-                         ".cursor-plugin", "plugin.json", "assets", ".gitignore",
-                         ".gitattributes", ".editorconfig"})
+_INERT_ROOT_FILES = frozenset({"plugin.json", ".gitignore", ".gitattributes", ".editorconfig"})
+_MANIFEST_DIRS = frozenset({".codex-plugin", ".antigravity-plugin", ".claude-plugin", ".cursor-plugin"})
+_MANIFEST_FILES = frozenset({"plugin.json", "marketplace.json"})
+_INERT_DIRS = frozenset({"assets"})
 _INERT_ROOT_STEMS = ("readme", "license", "licence", "notice", "changelog",
                      "contributing", "security", "code_of_conduct", "authors")
 _SECRET_NAMES = frozenset({".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials",
@@ -53,11 +54,27 @@ def _secret_like(name: str) -> bool:
             or n.endswith(_SECRET_SUFFIXES))
 
 
-def _inert_root_entry(rel: str) -> bool:
-    first = rel.split("/", 1)[0].casefold()
-    if "/" in rel:
-        return Path(rel).suffix.casefold() in _DOC_SUFFIXES
-    return first in _INERT_ROOT or first.split(".", 1)[0] in _INERT_ROOT_STEMS
+def _inert_entry(parts: tuple, skill_tops: set) -> bool:
+    """True only for plain documentation and manifest metadata.
+
+    Matching is by file type, never by name stem alone: README.sh or a
+    security/ folder is listed for review like any other entry.
+    """
+    name = parts[-1].casefold()
+    suffix = Path(name).suffix
+    is_doc = suffix in _DOC_SUFFIXES
+    top = parts[0].casefold()
+    if len(parts) == 1:
+        if name in _INERT_ROOT_FILES:
+            return True
+        return name.split(".", 1)[0] in _INERT_ROOT_STEMS and (is_doc or suffix == "")
+    if parts[0] in skill_tops:
+        return is_doc
+    if top in _MANIFEST_DIRS:
+        return is_doc or (len(parts) == 2 and name in _MANIFEST_FILES)
+    if top in _INERT_DIRS:
+        return is_doc
+    return False
 
 
 def _foreign_mcp(root: Path, manifest: dict, admitted: set) -> tuple[dict, bool]:
@@ -172,7 +189,7 @@ def stage_skill_bundle(source: str, output_root: str, *, source_profile: str,
 
     unsupported = []
     if profile == "claude-code":
-        # Unchanged Claude/Cowork pilot behaviour.
+        # Claude/Cowork exclusion rules are unchanged; path checks are shared.
         connectors = load_json(root / ".mcp.json").get("mcpServers", {})
         if not isinstance(connectors, dict):
             raise PortError("Invalid foreign MCP source declaration")
@@ -198,8 +215,12 @@ def stage_skill_bundle(source: str, output_root: str, *, source_profile: str,
             if any(f.is_relative_to(d) for d in skill_dirs):
                 continue
             parts = f.relative_to(root).parts
-            outside.add("/".join(parts) if parts[0] in skill_tops else parts[0])
-        outside = sorted((p for p in outside if not _inert_root_entry(p)), key=str.casefold)
+            if _inert_entry(parts, skill_tops):
+                continue
+            # Name the file itself inside known folders; else the top entry.
+            known = parts[0] in skill_tops or parts[0].casefold() in _MANIFEST_DIRS | _INERT_DIRS
+            outside.add("/".join(parts) if known else parts[0])
+        outside = sorted(outside, key=str.casefold)
         if outside:
             unsupported.append("Source entries outside the staged skills are not ported: " + ", ".join(outside))
         # Files inside a registered skill folder are readable via skill_view
@@ -232,7 +253,12 @@ def stage_skill_bundle(source: str, output_root: str, *, source_profile: str,
         # Hash the ORIGINAL FILE BYTES, never a read_text() round-trip.
         # Windows read_text() normalizes CRLF to LF, so re-encoding text
         # gives a different digest from the byte-preserved source snapshot.
-        original_bytes = (root / item["path"] / "SKILL.md").read_bytes()
+        rel = (Path(item["path"]) / "SKILL.md").as_posix()
+        original_bytes = (root / rel).read_bytes()
+        # Bind the review to the hashed bytes. The snapshot is later sealed
+        # against the same hashes, so the staged file is the reviewed file.
+        if hashlib.sha256(original_bytes).hexdigest() != hashes.get(rel):
+            raise PortError("Source changed while staging; nothing was staged")
         try:
             raw = original_bytes.decode("utf-8")
         except UnicodeError as exc:
