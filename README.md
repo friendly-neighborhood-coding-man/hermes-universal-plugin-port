@@ -1,10 +1,35 @@
 # Hermes Universal Port
 
-**Bring a Claude/Cowork Skill package into Hermes Agent, and see exactly what works, what breaks, and why.**
+**Bring Claude and Cowork skills into Hermes, and see what works before you enable them.**
 
-Hermes Universal Port (UVP) is an experimental, standalone open-source tool for Hermes Agent. It stages pinned portable packages without running their code and reports capabilities Hermes cannot honour. The guided workflow applies deterministic, hash-recorded adaptations, checks the result in a disposable Hermes home, and supports rollback.
+Copied a skill only to find its slash command missing or get `Path traversal ('..') is not allowed` when it opens a referenced file? UVP inspects the skill, shows what won't carry over, and lets you review supported adaptations before installing.
 
-> Independent community project; not an official Hermes / Nous Research or Anthropic component. Use a disposable Hermes home only; a disposable `HERMES_HOME` is **not** an OS sandbox.
+## Start here
+
+Listed as a [community plugin in the Hermes catalog](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml). In a disposable Hermes profile, install UVP:
+
+```sh
+hermes plugins install universal-plugin-port
+```
+
+This installs UVP, not any imported skill. To inspect an existing local checkout offline, run `/universal-port probe-local <absolute path>` in the local Hermes CLI or TUI. To adapt a Claude or Cowork skill and verify the result, see the [guided workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo).
+
+> UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. Use a disposable Hermes home; a disposable `HERMES_HOME` is **not** an OS sandbox.
+
+## Before and after: one tested package
+
+The pinned target is Anthropic's Apache-2.0 `knowledge-work-plugins/product-management`. The check uses three of its Skills, the real Hermes v0.22.7 resolver and `skill_view`, and **no model calls** (evidence: [before, fresh home](docs/evidence/p6-14/before-verbatim-fresh-home-001.json), [after, the installed candidate](docs/evidence/p6-14/)):
+
+| What the installed Skill text tells the user or model to do | Verbatim copy in Hermes | The adapted candidate UVP installs |
+|---|---|---|
+| Run its documented Usage command (`/write-spec ...`) | **Fails**: the token does not resolve in Hermes | Resolves as `/ported-product-management:write-spec`; the argument is delivered |
+| Open its referenced resource `../../CONNECTORS.md` | **Fails**: `Path traversal ('..') is not allowed.` | Opens; the file states the connectors are **NOT connected** |
+
+This holds for all three pilot Skills. Both failures are real Hermes behaviour, not simulated. Each adaptation is recorded with before and after SHA-256 in `ADAPTATION_MANIFEST.json`, and `original/` stays byte-identical.
+
+**Codex or Antigravity?** [Skills-only staging](#preview-codex-and-antigravity-skills-only-staging) is a preview and is not included in the catalog's v0.6.0 build. It doesn't connect accounts or bring across MCP, hooks, or rules. Validate each staged package before installation.
+
+## Details and safeguards
 
 ### Hermes tools and approval
 
@@ -18,17 +43,6 @@ Hermes Universal Port (UVP) is an experimental, standalone open-source tool for 
 The Hermes arXiv slash command is disabled by default. To let it ask for approval in an attached local CLI or TUI, set `plugins.entries.universal-plugin-port.settings.arxiv_enabled` to the YAML boolean `true` in that profile's `config.yaml`. Each request still needs its exact digest and fresh Hermes approval. The former process-wide environment setting has no effect.
 
 New domain preferences and arXiv receipts are stored under the active profile's `plugin-data/universal-plugin-port/uvp-data/` and `plugin-data/universal-plugin-port/uvp-evidence/`. If the new preferences file is absent, UVP reads existing preferences in `uvp-data/` and writes a new file only after an approved change. The original preferences and receipts remain at their original paths. UVP leaves existing receipts in place and does not import them into the new directory.
-
-## What it shows in one minute
-
-The pinned target is Anthropic's Apache-2.0 `knowledge-work-plugins/product-management`. The check uses three of its Skills, the real Hermes v0.22.7 resolver and `skill_view`, and **no model calls** (evidence: [before, fresh home](docs/evidence/p6-14/before-verbatim-fresh-home-001.json), [after, the installed candidate](docs/evidence/p6-14/)):
-
-| What the installed Skill text tells the user or model to do | Verbatim copy in Hermes | The adapted candidate UVP installs |
-|---|---|---|
-| Run its documented Usage command (`/write-spec ...`) | **Fails**: the token does not resolve in Hermes | Resolves as `/ported-product-management:write-spec`; the argument is delivered |
-| Open its referenced resource `../../CONNECTORS.md` | **Fails**: `Path traversal ('..') is not allowed.` | Opens; the file states the connectors are **NOT connected** |
-
-This holds for all three pilot Skills. Both failures are real Hermes behaviour, not simulated. Each adaptation is recorded with before and after SHA-256 in `ADAPTATION_MANIFEST.json`, and `original/` stays byte-identical.
 
 ## Preview: Codex and Antigravity skills-only staging
 

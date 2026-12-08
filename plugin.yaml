@@ -1,5 +1,5 @@
 name: universal-plugin-port
-version: 0.6.0
+version: 0.6.1
 requires_hermes: ">=0.22.7"
 description: >-
   Inspect and stage foreign packages with fresh operator approval and profile-scoped storage.

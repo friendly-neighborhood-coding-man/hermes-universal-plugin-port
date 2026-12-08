@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: Codex and Antigravity skills-only staging (catalog line, on f68b90a)
+## 0.6.1: Codex and Antigravity skills-only staging preview
 
 - New `port_cli.py stage-skills --source-format {codex,antigravity}` stages the Skills of a local Codex (`.codex-plugin/plugin.json`) or Antigravity (`.antigravity-plugin/plugin.json`, else `plugin.json`, with additive extra skill folders) checkout as an inert Hermes skill plugin. It needs `--approve` and a declared 40-character commit, and `--allow-partial` once anything is excluded. Nothing is installed, enabled or run.
 - The exclusion report lists every MCP file (`.mcp.json`, `mcp.json`, `mcp_config.json`, case-insensitive, or a manifest `mcpServers` path or object), every manifest-declared host component, every source entry outside the staged skill folders, and every non-document file inside a skill folder.
