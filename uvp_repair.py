@@ -85,10 +85,12 @@ def save(work: Path, st: dict) -> None:
 
 def skills_in(home: Path, category: str) -> list[str]:
     d = home / "skills" / category
-    if not d.is_dir():
+    if not os.path.lexists(d):
         return []
-    if MR.is_redirect(d):
-        raise CliError("import folder is a link or junction: %s" % d)
+    try:
+        d = MR.plain_dir(d)
+    except MR.RepairError as exc:
+        raise CliError("import folder or a folder above it is a link or junction: %s" % exc)
     out = []
     for p in sorted(d.iterdir()):
         if MR.is_redirect(p):
@@ -104,7 +106,8 @@ def check(home: Path, category: str) -> dict:
         raise CliError("no imported Skills under %s; run the official Hermes importer first" % (home / "skills" / category))
     static = {n: MR.static_scan(home / "skills" / category / n) for n in names}
     src, py = hermes_runtime(home)
-    runtime = MR.run_hermes_verifier(home, {n: static[n]["links"] for n in names}, py, src)
+    runtime = MR.run_hermes_verifier(home, {n: static[n]["links"] for n in names}, py, src,
+                                     skills_root=home / "skills" / category)
     return {"skills": names, "runtime": runtime, "static": static}
 
 
@@ -146,7 +149,8 @@ def cmd_doctor(a) -> dict:
     MR.plain_dir(work)
     c = check(home, category)
     findings = MR.doctor_findings(c["runtime"], c["static"])
-    gates = MR.evaluate_gates(install_ok=True, install_detail={}, runtime=c["runtime"], static=c["static"])
+    gates = MR.evaluate_gates(install_ok=None, install_detail={"note": "the importer's own result is not checked by the Doctor"},
+                              runtime=c["runtime"], static=c["static"])
     (work / "DOCTOR.json").write_text(json.dumps({"check": c, "findings": findings, "gates": gates}, indent=2) + "\n",
                                       encoding="utf-8")
     st = {"schema": "uvp.repair/1", "home": str(home), "agent": a.agent, "category": category, "origins": origins,
@@ -195,7 +199,8 @@ def cmd_candidate(a) -> dict:
     cand = MR.build_candidate(plan, a.finding, home=Path(st["home"]), origins=st["origins"], out_dir=out)
     st["steps"].setdefault("candidates", {})[a.finding] = {"t": time.time(), "digest": cand["candidate_digest"]}
     save(work, st)
-    return {k: cand[k] for k in ("finding_id", "rule", "skill", "candidate_digest", "installed_digest", "changed_files", "diff")} | {
+    return {k: cand[k] for k in ("finding_id", "rule", "skill", "candidate_digest", "installed_digest", "changed_files", "diff",
+                                 "added_files")} | {
         "installed_skill_untouched": True,
         "next": "review the diff, then: uvp_repair.py apply --work %s --finding %s --approve-digest %s" % (
             work, a.finding, cand["candidate_digest"])}
@@ -234,6 +239,36 @@ def cmd_apply(a) -> dict:
     return {"approval_kind": "OPERATOR_TYPED_CONFIRMATION", **r, "next": "uvp_repair.py verify --work %s" % work}
 
 
+def _acceptance(work: Path, st: dict, plan: dict, fid: str, c: dict) -> dict:
+    """The plan's acceptance tests for one applied repair, each checked separately."""
+    cand = _candidate(work, fid)
+    prop = next(p for p in plan["proposals"] if p["finding_id"] == fid)
+    skill = cand["skill"]
+    rows = c["runtime"].get("skills") or {}
+    dest = next(f["path"] for f in prop["files"] if f["action"] == "add")
+    out = {"Hermes still locates the Skill": bool(rows.get(skill, {}).get("located")),
+           "the rewritten link opens in Hermes": all(v.get("opens") for v in rows.get(skill, {}).get("links", {}).values())
+           and dest in rows.get(skill, {}).get("links", {}),
+           "every other imported Skill still resolves": all(r.get("located") for n, r in rows.items() if n != skill)
+           and c["runtime"].get("status") == MR.PASS}
+    j = json.loads((work / ("journal-" + fid + ".json")).read_text(encoding="utf-8"))
+    try:
+        now = MR.dir_files(MR.skill_path(Path(st["home"]), st["category"], skill))
+        changed = sorted(k for k in set(now) | set(j["original_files"]) if now.get(k) != j["original_files"].get(k))
+        out["only the planned files changed in the Skill folder"] = changed == sorted(cand["changed_files"]) and all(
+            now.get(k) == v for k, v in cand["candidate_files"].items())
+    except MR.RepairError:
+        out["only the planned files changed in the Skill folder"] = False
+    origin = st["origins"].get(skill) or {}
+    pre = next(x for x in prop["preconditions"] if x["check"] == "origin file digest")
+    try:
+        data = (MR.plain_dir(Path(origin["root"])) / pre["path"]).read_bytes()
+        out["origin source byte-identical"] = MR.sha(data) == pre["sha256"]
+    except (KeyError, OSError, MR.RepairError):
+        out["origin source byte-identical"] = False
+    return out
+
+
 def cmd_verify(a) -> dict:
     work = Path(a.work).absolute()
     st = load(work)
@@ -241,11 +276,13 @@ def cmd_verify(a) -> dict:
     c = check(home, st["category"])
     findings = MR.doctor_findings(c["runtime"], c["static"])
     applied = {f for f in st["steps"].get("applied", {}) if f not in st["steps"].get("rolled_back", {})}
+    plan = _plan(work) if applied else {"proposals": []}
+    acceptance = {fid: _acceptance(work, st, plan, fid, c) for fid in sorted(applied)}
     repaired = {_candidate(work, fid)["skill"] for fid in applied}
-    still_broken = [f for f in findings if f["kind"] == "BROKEN_RELATIVE_RESOURCE" and f["skill"] in repaired]
-    repair = ({"status": MR.FAIL if still_broken or c["runtime"].get("status") != MR.PASS else MR.PASS}
-              if applied else None)
-    gates = MR.evaluate_gates(install_ok=True, install_detail={}, runtime=c["runtime"], static=c["static"], repair=repair)
+    repair = ({"status": MR.PASS if all(all(a.values()) for a in acceptance.values()) else MR.FAIL,
+               "acceptance": acceptance} if applied else None)
+    gates = MR.evaluate_gates(install_ok=None, install_detail={"note": "the importer's own result is not checked by the Doctor"},
+                              runtime=c["runtime"], static=c["static"], repair=repair)
     n = len([k for k in st["steps"] if k.startswith("verify")])
     (work / ("VERIFY.json" if n == 0 else "VERIFY-%d.json" % (n + 1))).write_text(
         json.dumps({"check": c, "findings": findings, "gates": gates}, indent=2) + "\n", encoding="utf-8")
@@ -255,7 +292,8 @@ def cmd_verify(a) -> dict:
     links = {n: {k: v.get("opens") for k, v in (c["runtime"].get("skills", {}).get(n, {}).get("links") or {}).items()}
              for n in c["skills"]}
     return {"runtime": c["runtime"].get("status"), "gates": gates["gates"], "final_gate": gates["final_gate"],
-            "repaired_skills": sorted(repaired), "functional_by_skill": gates["functional_by_skill"],
+            "repaired_skills": sorted(repaired), "acceptance_tests": acceptance,
+            "functional_by_skill": gates["functional_by_skill"],
             "remaining_findings": [{k: f.get(k) for k in ("finding_id", "kind", "skill", "link") if k in f} for f in findings],
             "links_open": links}
 
@@ -266,8 +304,14 @@ def cmd_rollback(a) -> dict:
     j = work / ("journal-" + _safe_finding(a.finding) + ".json")
     if not j.is_file():
         raise CliError("no journal for %s" % a.finding)
-    r = MR.rollback_candidate(home=Path(st["home"]), journal=j)
-    st["steps"].setdefault("rolled_back", {})[a.finding] = {"t": time.time(), **r}
+    cand = _candidate(work, a.finding)
+    r = MR.rollback_candidate(home=Path(st["home"]), journal=j,
+                              expected_skill_dir=MR.skill_path(Path(st["home"]), st["category"], cand["skill"]),
+                              expected_backup=work / ("backup-" + a.finding) / cand["skill"])
+    if r.get("classification") == "ROLLED_BACK":
+        st["steps"].setdefault("rolled_back", {})[a.finding] = {"t": time.time(), **r}
+    else:
+        st["steps"].setdefault("rollback_attempts", []).append({"finding": a.finding, "t": time.time(), **r})
     save(work, st)
     return r
 

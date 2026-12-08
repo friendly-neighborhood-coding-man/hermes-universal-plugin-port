@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -105,6 +106,10 @@ class RepairTests(unittest.TestCase):
                                   approved_digest=digest or cand["candidate_digest"], ledger=self.work / "ledger.json",
                                   backup_dir=self.work / ("backup-" + tag), journal=self.work / ("journal-%s.json" % tag))
 
+    def rollback(self, journal=None, tag="a"):
+        return MR.rollback_candidate(home=self.home, journal=journal or self.work / ("journal-%s.json" % tag),
+                                     expected_skill_dir=self.skill, expected_backup=self.work / ("backup-" + tag) / "synth")
+
     def test_planner_classifies_each_finding(self):
         by = {p["finding_id"]: p["classification"] for p in self.plan["proposals"]}
         self.assertEqual(by[self.fid], "DETERMINISTIC_REPAIR_AVAILABLE")
@@ -164,21 +169,21 @@ class RepairTests(unittest.TestCase):
         r = self.apply(cand)
         self.assertEqual(r["state"], "COMMITTED")
         self.assertEqual(MR.dir_digest(self.skill), cand["candidate_digest"])
-        rb = MR.rollback_candidate(home=self.home, journal=self.work / "journal-a.json")
+        rb = self.rollback()
         self.assertEqual(rb["classification"], "ROLLED_BACK")
         self.assertTrue(rb["whole_skill_byte_identical"])
         self.assertEqual(MR.dir_files(self.skill), orig)
         self.assertEqual(rb["affected_files"]["SKILL.md"]["byte_identical"], True)
         self.assertEqual(rb["affected_files"]["GUIDE.md"], {"before": None, "after_rollback": None, "byte_identical": True})
         with self.assertRaises(MR.RepairError):  # one rollback per journal
-            MR.rollback_candidate(home=self.home, journal=self.work / "journal-a.json")
+            self.rollback()
 
     def test_rollback_refuses_a_skill_changed_after_apply(self):
         cand = self.build()
         self.apply(cand)
         (self.skill / "notes.md").write_text("user edit", encoding="utf-8")
         with self.assertRaises(MR.RepairError):
-            MR.rollback_candidate(home=self.home, journal=self.work / "journal-a.json")
+            self.rollback()
         self.assertTrue((self.skill / "notes.md").is_file())
 
     def test_rollback_refuses_a_tampered_backup(self):
@@ -186,7 +191,7 @@ class RepairTests(unittest.TestCase):
         self.apply(cand)
         (self.work / "backup-a" / "synth" / "SKILL.md").write_text("tampered", encoding="utf-8")
         with self.assertRaises(MR.RepairError):
-            MR.rollback_candidate(home=self.home, journal=self.work / "journal-a.json")
+            self.rollback()
 
     def test_wrong_digest_holds(self):
         cand = self.build()
@@ -242,7 +247,7 @@ class RepairTests(unittest.TestCase):
     def test_approval_replay_is_rejected(self):
         cand = self.build()
         self.apply(cand)
-        MR.rollback_candidate(home=self.home, journal=self.work / "journal-a.json")
+        self.rollback()
         with self.assertRaises(MR.RepairError) as cm:
             self.apply(cand, tag="b")
         self.assertIn("replay", str(cm.exception))
@@ -264,7 +269,7 @@ class RepairTests(unittest.TestCase):
     def test_interrupted_apply_is_not_called_rolled_back(self):
         j = self.work / "journal-x.json"
         j.write_text(json.dumps({"state": "STARTED", "skill_dir": str(self.skill)}), encoding="utf-8")
-        r = MR.rollback_candidate(home=self.home, journal=j)
+        r = self.rollback(j)
         self.assertEqual(r["classification"], "INTERRUPTED_RECOVERY_NOT_VERIFIED")
 
     def test_broken_resource_after_repair_fails_functional(self):
@@ -323,6 +328,158 @@ class RepairTests(unittest.TestCase):
         s = MR.static_scan(self.skill)
         self.assertEqual(s["links"], [LINK])
         self.assertEqual(s["host_argument_tokens"], ["$ARGUMENTS"])
+
+    # --- Mythos re-audit findings E-01..E-08 -----------------------------------------------------------
+
+    def test_e01_rollback_refuses_a_journal_naming_other_paths(self):
+        cand = self.build()
+        self.apply(cand)
+        j = self.work / "journal-a.json"
+        data = json.loads(j.read_text(encoding="utf-8"))
+        victim = self.home / "installs" / "v1" / "data"
+        victim.mkdir(parents=True)
+        (victim / "keep.txt").write_text("keep", encoding="utf-8")
+        for bad in (str(victim), str(self.home / "skills" / "claude-code-imports" / "..")):
+            j.write_text(json.dumps(dict(data, skill_dir=bad)), encoding="utf-8")
+            with self.assertRaises(MR.RepairError):
+                self.rollback()
+        j.write_text(json.dumps(dict(data, backup=str(victim))), encoding="utf-8")
+        with self.assertRaises(MR.RepairError):
+            self.rollback()
+        self.assertTrue((victim / "keep.txt").is_file())
+        self.assertTrue((self.home / "skills" / "claude-code-imports" / "other" / "SKILL.md").is_file())
+        j.write_text(json.dumps(data), encoding="utf-8")
+        (self.home / ".uvp-disposable").unlink()
+        with self.assertRaises(MR.RepairError):
+            self.rollback()
+        self.assertEqual(MR.dir_digest(self.skill), cand["candidate_digest"])
+
+    def test_e02_failed_second_rename_restores_the_skill_and_allows_retry(self):
+        orig = MR.dir_files(self.skill)
+        cand = self.build()
+        real, calls = os.replace, []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) == 2:
+                raise PermissionError("file in use")
+            return real(src, dst)
+        with mock.patch.object(MR.os, "replace", flaky):
+            with self.assertRaises(MR.RepairError) as cm:
+                self.apply(cand)
+        self.assertIn("you can retry", str(cm.exception))
+        self.assertEqual(MR.dir_files(self.skill), orig)
+        cat = self.skill.parent
+        self.assertEqual(sorted(p.name for p in cat.iterdir()), ["other", "synth"])
+        self.assertEqual(json.loads((self.work / "journal-a.json").read_text())["state"], "FAILED_RESTORED")
+        r = self.apply(cand)  # retry with the same work paths
+        self.assertEqual(r["state"], "COMMITTED")
+        self.assertTrue((self.work / "journal-a.failed-1.json").is_file())
+
+    def test_e02_staged_copy_failure_leaves_no_visible_folder(self):
+        cand = self.build()
+        with mock.patch.object(MR, "dir_digest", side_effect=lambda p, real=MR.dir_digest: (
+                (_ for _ in ()).throw(MR.RepairError("link inside")) if str(p).endswith(".uvp-new") else real(p))):
+            with self.assertRaises(MR.RepairError):
+                self.apply(cand)
+        self.assertEqual(sorted(p.name for p in self.skill.parent.iterdir()), ["other", "synth"])
+
+    def test_e02_leftover_staging_folder_blocks_apply(self):
+        cand = self.build()
+        (self.skill.parent / "synth.uvp-old").mkdir()
+        with self.assertRaises(MR.RepairError):
+            self.apply(cand)
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction")
+    def test_e03_linked_folders_inside_the_home_are_refused(self):
+        cand = self.build()
+        real_skills = self.t / "real-skills"
+        os.replace(self.home / "skills", real_skills)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.home / "skills"), str(real_skills)], check=True,
+                       capture_output=True)
+        with self.assertRaises(MR.RepairError):
+            self.apply(cand)
+        self.assertFalse((real_skills / "claude-code-imports" / "synth" / "GUIDE.md").exists())
+        os.rmdir(self.home / "skills")
+        os.replace(real_skills, self.home / "skills")
+        real_cat = self.t / "real-cat"
+        os.replace(self.home / "skills" / "claude-code-imports", real_cat)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.home / "skills" / "claude-code-imports"), str(real_cat)],
+                       check=True, capture_output=True)
+        with self.assertRaises(MR.RepairError):
+            self.apply(cand)
+        self.assertFalse((real_cat / "synth" / "GUIDE.md").exists())
+
+    def test_e04_secret_like_origin_files_are_not_copied(self):
+        for rel in (".env", ".git/config.md", "id_rsa", "keys/server.pem", "token.json", "notes/.env.local"):
+            target = self.origin / "pack" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("SECRET=1\n", encoding="utf-8")
+            link = "../../" + rel
+            (self.skill / "SKILL.md").write_text("[x](%s)\n" % link, encoding="utf-8")
+            f = [{"finding_id": "F", "kind": "BROKEN_RELATIVE_RESOURCE", "skill": "synth", "link": link, "reproduction": ""}]
+            plan = MR.plan_repairs(f, home=self.home, agent_category="claude-code-imports", origins=self.origins)
+            self.assertEqual(plan["proposals"][0]["classification"], "REQUIRES_USER_DECISION", rel)
+
+    def test_e04_candidate_review_shows_the_added_file(self):
+        cand = self.build()
+        self.assertIn("Synthetic help text.", cand["added_files"]["GUIDE.md"])
+        self.assertIn("RES-LOCAL-1", cand["added_files"]["GUIDE.md"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction")
+    def test_e05_linked_folder_inside_the_origin_is_not_followed(self):
+        docs = self.origin / "real-docs"
+        docs.mkdir()
+        (docs / "HELP.md").write_text("help", encoding="utf-8")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.origin / "pack" / "docs"), str(docs)], check=True,
+                       capture_output=True)
+        (self.skill / "SKILL.md").write_text("[x](../../docs/HELP.md)\n", encoding="utf-8")
+        f = [{"finding_id": "F", "kind": "BROKEN_RELATIVE_RESOURCE", "skill": "synth", "link": "../../docs/HELP.md",
+              "reproduction": ""}]
+        plan = MR.plan_repairs(f, home=self.home, agent_category="claude-code-imports", origins=self.origins)
+        self.assertEqual(plan["proposals"][0]["classification"], "UNSUPPORTED")
+
+    def test_e06_skill_resolved_to_another_folder_fails_the_runtime_check(self):
+        out = {"verifier": MR.VERIFIER_VERSION, "skills": {"synth": {"in_catalog": True, "located": True,
+               "skill_dir": str(self.t / "project" / "synth"), "error": None,
+               "links": {LINK: {"opens": True, "error": None}}}}}
+        fake = mock.Mock(returncode=0, stdout=json.dumps(out), stderr="")
+        with mock.patch.object(MR.subprocess, "run", return_value=fake):
+            r = MR.run_hermes_verifier(self.home, {"synth": [LINK]}, sys.executable, str(ROOT),
+                                       skills_root=self.home / "skills" / "claude-code-imports")
+        self.assertEqual(r["status"], "FAIL")
+        self.assertFalse(r["skills"]["synth"]["links"][LINK]["opens"])
+        out["skills"]["synth"]["skill_dir"] = str(self.skill)
+        fake.stdout = json.dumps(out)
+        with mock.patch.object(MR.subprocess, "run", return_value=fake):
+            r = MR.run_hermes_verifier(self.home, {"synth": [LINK]}, sys.executable, str(ROOT),
+                                       skills_root=self.home / "skills" / "claude-code-imports")
+        self.assertEqual(r["status"], "PASS")
+
+    def test_e07_non_document_targets_need_a_user_decision(self):
+        (self.origin / "pack" / "schema.json").write_text("{}", encoding="utf-8")
+        (self.skill / "SKILL.md").write_text("[x](../../schema.json)\n", encoding="utf-8")
+        f = [{"finding_id": "F", "kind": "BROKEN_RELATIVE_RESOURCE", "skill": "synth", "link": "../../schema.json",
+              "reproduction": ""}]
+        plan = MR.plan_repairs(f, home=self.home, agent_category="claude-code-imports", origins=self.origins)
+        self.assertEqual(plan["proposals"][0]["classification"], "REQUIRES_USER_DECISION")
+
+    def test_e08_titled_and_anchored_links_are_found_and_rewritten(self):
+        body = '[a](../../GUIDE.md "Guide") and [b](../../GUIDE.md#part)\n'
+        self.assertEqual(MR.local_links(body), [LINK])
+        (self.skill / "SKILL.md").write_text(body, encoding="utf-8")
+        f = [{"finding_id": "F", "kind": "BROKEN_RELATIVE_RESOURCE", "skill": "synth", "link": LINK, "reproduction": ""}]
+        plan = MR.plan_repairs(f, home=self.home, agent_category="claude-code-imports", origins=self.origins)
+        self.assertEqual(plan["proposals"][0]["classification"], "DETERMINISTIC_REPAIR_AVAILABLE")
+        cand = MR.build_candidate(plan, "F", home=self.home, origins=self.origins, out_dir=self.work / "c")
+        text = (Path(cand["candidate_dir"]) / "SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(text, '[a](GUIDE.md "Guide") and [b](GUIDE.md#part)\n')
+
+    def test_e10_install_integrity_is_not_verified_and_not_required(self):
+        v = MR.evaluate_gates(install_ok=None, install_detail={}, runtime=rt(["s"], links_ok=True), static={"s": {}})
+        self.assertEqual(v["gates"]["INSTALL_INTEGRITY"], "NOT_VERIFIED")
+        self.assertNotIn("INSTALL_INTEGRITY", v["required"])
+        self.assertEqual(v["final_gate"], "PASS")
 
 
 if __name__ == "__main__":

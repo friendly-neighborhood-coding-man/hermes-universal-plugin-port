@@ -5,7 +5,7 @@ The Doctor repairs one kind of damage that Hermes's official `agent-importers` p
 ## What it needs
 
 - A disposable Hermes home with an empty `.uvp-disposable` file in it. The Doctor refuses any other home.
-- Skills already written by `hermes import-agent claude-code|codex|cursor` into `skills/<agent>-imports/`.
+- Skills already written by `hermes import-agent` into `skills/<agent>-imports/`. Only `claude-code` imports have been run; the `codex-imports` and `cursor-imports` folders are accepted but untested.
 - The original source checkout, named with `--origin <skill>=<source dir>::<path/to/skill>`. The repair copies the missing document from there. Without it the finding stays `INSUFFICIENT_EVIDENCE`.
 - A new, empty work directory outside the home. Reports, candidates, the backup, the journal and the one-time approval ledger live there.
 - Absolute paths without symlinks or junctions. Linked paths are refused.
@@ -27,7 +27,7 @@ This is the run recorded for 0.7.1 on Hermes v0.23.6 `a6d60eda2aa6`, Windows 11,
 6. **Unapproved apply is refused.** Each of these leaves the skill unchanged: no `--approve-digest`, a wrong digest, the right digest without an interactive terminal, a `--test-driver` flag (it does not exist), and a typed confirmation that does not match.
 7. **A changed candidate is refused.** After review, one byte is added to the candidate's `GUIDE.md`. `apply` with the reviewed digest and a correct typed confirmation stops with `approval does not match the current candidate digest`.
 8. **Approve and apply.** With the reviewed bytes restored, `apply --approve-digest <digest>` and typing `APPLY <last 12>` commits the candidate. The installed digest equals the approved one. A second `apply` with the same approval is refused as a replay.
-9. **Verify.** `verify` reports all four gates `PASS` and `GUIDE.md` opens. Hermes's own `skill_view("doc-ref-demo", file_path="GUIDE.md")` now succeeds and serves the guide text. `plain-notes` and the source checkout are unchanged.
+9. **Verify.** `verify` reports `RUNTIME_VERIFICATION`, `FUNCTIONAL_COMPATIBILITY` and `REPAIR_VERIFICATION` `PASS`, all five acceptance tests passed, final gate `PASS`, and `GUIDE.md` opens. `INSTALL_INTEGRITY` is `NOT_VERIFIED` and not required: the Doctor does not check the importer's own result. Hermes's own `skill_view("doc-ref-demo", file_path="GUIDE.md")` now succeeds and serves the guide text. `plain-notes` and the source checkout are unchanged.
 10. **Roll back.** `rollback` reports `ROLLED_BACK`: `SKILL.md` is byte-identical to its bytes before the repair, and `GUIDE.md` is gone, as it was. The whole skill folder equals the import. Hermes refuses `../../GUIDE.md` again, a second rollback is refused, and `verify` is back to `HOLD` with the original finding.
 
 ## What "opens in Hermes" means here
@@ -39,9 +39,13 @@ The Doctor's own check runs in the home's Hermes runtime and uses only names the
 - Skills only. No package installs, MCP servers, OAuth or accounts, hooks or commands.
 - No model calls, so the repaired skill's behaviour is not verified.
 - `HOST_ARGUMENT_TOKEN` (`$ARGUMENTS`) and declared dependencies are reported, never repaired. Slash-command resolution is not checked, because no public Hermes helper covers it.
-- One repair rule, `RES-LOCAL-1`. A link inside the skill folder, a URL, an absolute path or a backslash path, a document outside the pinned source, a missing source, or a destination name that already exists is reported, not repaired.
+- Scan scope: inline links `[text](target)` in `SKILL.md`, with or without a title. Reference-style links, links in other files of the skill, and links inside the copied document are not scanned.
+- One repair rule, `RES-LOCAL-1`, for `.md`, `.markdown` and `.txt` documents of up to 256 KB. A link inside the skill folder, a URL, an absolute path or a backslash path, a document outside the pinned source, a link, junction or hard link anywhere between the source root and the document, a missing source, or a destination name that already exists is reported, not repaired. Other file types, and names or contents that match the catalog's secret and ignore lists, need your decision (`REQUIRES_USER_DECISION`). `candidate` prints the full text of every file it adds.
+- A failed apply puts the original skill back and can be retried; the old journal is kept as `journal-<id>.failed-<n>.json`. If the original cannot be put back, the Doctor stops with `MANUAL INSPECTION REQUIRED` and leaves the backup in the work directory.
+- Rollback only uses the skill folder and backup paths the Doctor derives itself, and refuses a journal that names any others. A rollback that did not complete is recorded as an attempt, and can be run again.
 - The Doctor does not drive `hermes import-agent`; run the importer yourself.
-- Runtime discovery reads the home's `installs/*/facts.json`, as `uvp_guided.py` does. A Hermes release that moves that file makes the runtime check `NOT_VERIFIED`, never `PASS`.
+- Runtime discovery reads the home's `installs/*/facts.json`, as `uvp_guided.py` does. A Hermes release that moves that file makes the Doctor stop with `UVP REPAIR HOLD: could not resolve the Hermes runtime`, never `PASS`.
+- `INSTALL_INTEGRITY` is always `NOT_VERIFIED`: the Doctor does not check what the importer reported. It does not count toward the final gate.
 
 ## Ported from v0.7.0
 

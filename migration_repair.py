@@ -5,7 +5,8 @@ copied into a disposable Hermes home (one carrying UVP's `.uvp-disposable` marke
 modify or re-implement the importer.
 
 Outcome model (never collapsed into one boolean):
-  INSTALL_INTEGRITY        the importer's own result (taken as given by the Doctor CLI)
+  INSTALL_INTEGRITY        the importer's own result. The Doctor CLI does not check it: it reports
+                           NOT_VERIFIED and leaves the gate out of the required set
   RUNTIME_VERIFICATION     a fresh process in the home's own Hermes runtime located every Skill
                            (NOT_VERIFIED if it did not run)
   FUNCTIONAL_COMPATIBILITY every linked local document opens and nothing required is unverified
@@ -17,10 +18,14 @@ Ported for 0.7.1 from the v0.7.0 snapshot (e8999db) with these changes:
   lists as public and covered by its compatibility contract (`tools.skills_tool.find_all_skills`,
   `skill_search_dirs`, `locate_skill`, `skill_lookup_path_error`, `agent.file_safety.get_read_block_error`).
   It no longer calls `skill_view` (which may preprocess Skill text) or `agent.skill_commands`.
-- Skill, candidate, backup and origin trees refuse symlinks, junctions, other reparse points and hard links,
-  and operator paths go through the catalog line's `port_core.checked_local_path`.
-- Rollback refuses to overwrite a Skill that changed after the repair, can run once per journal, and reports
-  a per-file byte comparison with the pre-repair bytes.
+- Skill, candidate, backup and origin trees refuse symlinks, junctions, other reparse points and hard links;
+  the Skill folder path and every origin path component are checked too, and operator paths go through the
+  catalog line's `port_core.checked_local_path`.
+- RES-LOCAL-1 copies only Markdown or text documents, and never a file the catalog deny list or the staging
+  credential list names; the candidate review shows the added file's text.
+- Apply restores the original Skill when the swap fails; rollback acts only on the Skill folder and backup
+  that the work directory names, refuses a Skill that changed after the repair, runs once, and reports a
+  per-file byte comparison with the pre-repair bytes.
 Only one repair rule exists (RES-LOCAL-1 v1, unchanged from v0.7.0).
 """
 from __future__ import annotations
@@ -29,6 +34,7 @@ import difflib
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -37,13 +43,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from install_ops import MARKER
-from port_core import PortError, checked_local_path, checked_path
+from port_core import PortError, _ignored, checked_local_path, checked_path
+from uvp_p6_stage import _secret_like
 
 PASS, FAIL, NOT_VERIFIED, NOT_APPLICABLE = "PASS", "FAIL", "NOT_VERIFIED", "NOT_APPLICABLE"
 CLASSIFICATIONS = ("DETERMINISTIC_REPAIR_AVAILABLE", "REQUIRES_USER_DECISION", "DEPENDENCY_ACTION_REQUIRED",
                    "UNSUPPORTED", "INSUFFICIENT_EVIDENCE")
 VERIFIER_VERSION = "uvp.doctor.hermes-public-catalog/1"
 MAX_ORIGIN_FILE = 262144
+DOC_SUFFIXES = (".md", ".markdown", ".txt")
 NOTICE = ("<!-- Added by Universal Plugin Port repair RES-LOCAL-1 v1: copied from {origin} (sha256 {sha}) so Hermes "
           "skill_view can open it. Apache-2.0 section 4(b) change notice. -->\n")
 CONNECTOR_NOTE = ("> **UVP note:** this file only explains connectors. In this Hermes import the connectors are NOT "
@@ -113,7 +121,9 @@ def body_digest(obj: dict, key: str) -> str:
 
 # --- static scan (no execution) -------------------------------------------------------------------
 
-LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)\)")
+# Inline Markdown links in SKILL.md, with an optional "title". Reference-style links, links in other Skill
+# files and links inside the copied document are not scanned (see docs/MIGRATION_DOCTOR.md).
+LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"\n]*\")?\)")
 PIP = re.compile(r"(?:uv pip install|pip(?:3)? install|python3? -m pip install)\s+([^\n`]+)")
 SYSTEM = re.compile(r"(?:brew install|apt-get install(?: -y)?|apt install(?: -y)?)\s+([^\n`]+)")
 TOOLS = re.compile(r"`(pdftoppm|pdftotext|libreoffice|soffice|ffmpeg|node|npm|uv|docker|git|gh)`")
@@ -175,7 +185,7 @@ for name, links in sorted(req["skills"].items()):
         if not row["located"]:
             res["error"] = "skill not located"
         elif (perr := skill_lookup_path_error(link)) is not None:
-            res["error"] = "Hermes refuses this path: " + perr
+            res["error"] = "refused by skill_lookup_path_error: " + perr
         else:
             base = Path(skill_dir).resolve()
             target = Path(skill_dir) / link
@@ -186,11 +196,11 @@ for name, links in sorted(req["skills"].items()):
             except OSError:
                 info, linked, inside = None, False, True
             if info is None or not stat.S_ISREG(info.st_mode):
-                res["error"] = "File '%%s' not found in skill '%%s'." %% (link, name)
+                res["error"] = "no regular file at '%%s' in skill '%%s'" %% (link, name)
             elif linked or not inside:
-                res["error"] = "path leaves the skill directory"
+                res["error"] = "path is a link or leaves the skill directory (UVP check)"
             elif (berr := get_read_block_error(str(target.resolve()))) is not None:
-                res["error"] = "Hermes read block: " + str(berr)[:200]
+                res["error"] = "blocked by get_read_block_error: " + str(berr)[:200]
             else:
                 data = target.read_bytes()
                 res.update(opens=True, sha256=__import__("hashlib").sha256(data).hexdigest(),
@@ -202,8 +212,10 @@ print(json.dumps(out))
 
 
 def run_hermes_verifier(home: Path, skills: dict[str, list[str]], hermes_python: str | None, hermes_src: str | None,
-                        timeout: int = 300) -> dict:
-    """`skills` maps Skill name -> local links to try. Never raises: returns {"status": PASS|FAIL|NOT_VERIFIED, ...}."""
+                        timeout: int = 300, skills_root: Path | None = None) -> dict:
+    """`skills` maps Skill name -> local links to try. Never raises: returns {"status": PASS|FAIL|NOT_VERIFIED, ...}.
+    With `skills_root`, a Skill that Hermes resolves to any other folder (a same-named project or external Skill
+    in a higher-precedence tier) counts as not located, and its links as not checked."""
     if not hermes_python or not Path(hermes_python).is_file():
         return {"status": NOT_VERIFIED, "reason": "Hermes Python interpreter unavailable"}
     if not hermes_src or not Path(hermes_src).is_dir():
@@ -212,7 +224,7 @@ def run_hermes_verifier(home: Path, skills: dict[str, list[str]], hermes_python:
     try:
         p = subprocess.run([hermes_python, "-I", "-c", HERMES_VERIFIER, hermes_src, json.dumps({"skills": skills})],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
-                           timeout=timeout, stdin=subprocess.DEVNULL)
+                           timeout=timeout, stdin=subprocess.DEVNULL, cwd=str(home))
     except (OSError, subprocess.SubprocessError) as exc:
         return {"status": FAIL, "reason": "verifier did not run: %s" % type(exc).__name__}
     if p.returncode != 0:
@@ -228,13 +240,22 @@ def run_hermes_verifier(home: Path, skills: dict[str, list[str]], hermes_python:
                 raise ValueError("uninterpretable skill result")
     except (ValueError, IndexError, KeyError, TypeError) as exc:
         return {"status": FAIL, "reason": "malformed verifier output: %s" % exc, "stdout": p.stdout[-600:]}
+    if skills_root is not None:
+        for name, r in rows.items():
+            expected = os.path.normcase(os.path.abspath(Path(skills_root) / name))
+            got = os.path.normcase(os.path.abspath(r.get("skill_dir") or ""))
+            if r["located"] and got != expected:
+                r.update(located=False, error="Hermes resolved %r to %s, not the imported folder" % (name, r.get("skill_dir")))
+                for v in r["links"].values():
+                    v.update(opens=False, error="not checked: Hermes resolved another folder")
     data["status"] = PASS if all(r["located"] and r["in_catalog"] for r in rows.values()) else FAIL
     return data
 
 
-def evaluate_gates(*, install_ok: bool, install_detail: dict, runtime: dict, static: dict[str, dict],
+def evaluate_gates(*, install_ok: bool | None, install_detail: dict, runtime: dict, static: dict[str, dict],
                    require_runtime: bool = True, repair: dict | None = None) -> dict:
-    gates = {"INSTALL_INTEGRITY": PASS if install_ok else FAIL}
+    """`install_ok=None` means the importer's result was not checked: the gate is NOT_VERIFIED and not required."""
+    gates = {"INSTALL_INTEGRITY": NOT_VERIFIED if install_ok is None else PASS if install_ok else FAIL}
     rt = runtime.get("status", NOT_VERIFIED)
     gates["RUNTIME_VERIFICATION"] = rt
     per_skill = {}
@@ -258,7 +279,7 @@ def evaluate_gates(*, install_ok: bool, install_detail: dict, runtime: dict, sta
     statuses = {v["status"] for v in per_skill.values()}
     gates["FUNCTIONAL_COMPATIBILITY"] = FAIL if FAIL in statuses else NOT_VERIFIED if (NOT_VERIFIED in statuses or not statuses) else PASS
     gates["REPAIR_VERIFICATION"] = (repair or {}).get("status", NOT_APPLICABLE)
-    required = ["INSTALL_INTEGRITY", "FUNCTIONAL_COMPATIBILITY"] + (["RUNTIME_VERIFICATION"] if require_runtime else [])
+    required = (["INSTALL_INTEGRITY"] if install_ok is not None else []) + ["FUNCTIONAL_COMPATIBILITY"] + (["RUNTIME_VERIFICATION"] if require_runtime else [])
     if repair is not None:
         required.append("REPAIR_VERIFICATION")
     final = "PASS" if all(gates[g] == PASS for g in required) else "HOLD"
@@ -340,6 +361,18 @@ def plan_repairs(findings: list[dict], *, home: Path, agent_category: str, origi
     return plan
 
 
+def _origin_parts(rel: str) -> tuple[str, ...] | None:
+    if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/") or re.match(r"^[a-zA-Z]:", rel):
+        return None
+    parts = tuple(x for x in rel.split("/") if x not in ("", "."))
+    return None if not parts or ".." in parts else parts
+
+
+def _link_span(link: str) -> re.Pattern:
+    """`](link` followed by `)`, `#anchor` or a "title", as LINK matches it."""
+    return re.compile(re.escape("](%s" % link) + r'(?=[)#]|\s+")')
+
+
 def _plan_res_local(f: dict, *, home: Path, category: str, origin: dict | None) -> RepairProposal:
     p = RepairProposal(f["finding_id"], f["reproduction"], "relative link leaves the Skill folder; Hermes skill_view "
                        "refuses '..' traversal", "INSUFFICIENT_EVIDENCE",
@@ -356,16 +389,46 @@ def _plan_res_local(f: dict, *, home: Path, category: str, origin: dict | None) 
         p.unresolved = ["no pinned origin tree for this Skill; cannot locate the referenced file"]
         return p
     oroot = plain_dir(Path(origin["root"]))
-    oskill = (oroot / origin["skill_rel"])
-    if is_redirect(oskill) or not oskill.resolve().is_relative_to(oroot.resolve()):
-        raise RepairError("origin Skill path is linked or leaves the origin root")
-    target = (oskill / link).resolve(strict=False)
-    if not target.is_relative_to(oroot.resolve()) or not target.is_file() or is_redirect(target) \
-            or os.lstat(target).st_nlink != 1 or target.stat().st_size > MAX_ORIGIN_FILE:
-        p.classification, p.unresolved = "UNSUPPORTED", ["referenced file is outside the pinned origin, missing, a link, or too large"]
+    skill_parts = _origin_parts(origin["skill_rel"])
+    if skill_parts is None:
+        raise RepairError("origin Skill path is absolute or contains '..'")
+    origin_rel = posixpath.normpath(posixpath.join(*skill_parts, link))
+    parts = tuple(origin_rel.split("/"))
+    if origin_rel == ".." or origin_rel.startswith("../") or "" in parts:
+        p.classification, p.unresolved = "UNSUPPORTED", ["referenced file is outside the pinned origin"]
         return p
-    if not skill_dir.is_dir() or is_redirect(skill_dir):
-        p.unresolved = ["installed Skill directory missing or redirected"]
+    # Walk every component from the origin root without following links, so the lexical path is the real one.
+    info = None
+    try:
+        target = oroot
+        for part in skill_parts:
+            target = target / part
+            if checked_path(target) is None:
+                raise RepairError("origin Skill folder missing: %s" % origin["skill_rel"])
+        target = oroot
+        for part in parts:
+            target = target / part
+            info = checked_path(target)
+    except PortError:
+        p.classification, p.unresolved = "UNSUPPORTED", ["a component of the origin path is a link or junction"]
+        return p
+    if info is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_ORIGIN_FILE:
+        p.classification, p.unresolved = "UNSUPPORTED", [
+            "referenced file is missing, not a regular file, hard-linked, or too large"]
+        return p
+    if _ignored(parts) or any(_secret_like(x) for x in parts):
+        p.classification = "REQUIRES_USER_DECISION"
+        p.unresolved = ["%s is on the catalog deny list or looks like a credential file; UVP does not copy it" % origin_rel]
+        return p
+    if not target.name.casefold().endswith(DOC_SUFFIXES):
+        p.classification = "REQUIRES_USER_DECISION"
+        p.unresolved = ["%s is not a Markdown or text document; RES-LOCAL-1 adds a change notice only to those"
+                        % origin_rel]
+        return p
+    try:
+        plain_dir(skill_dir)
+    except RepairError:
+        p.unresolved = ["installed Skill directory missing, or a folder on its path is a link or junction"]
         return p
     dest_name = target.name
     if (skill_dir / dest_name).exists():
@@ -373,21 +436,21 @@ def _plan_res_local(f: dict, *, home: Path, category: str, origin: dict | None) 
         return p
     md = (skill_dir / "SKILL.md").read_bytes()
     text = md.decode("utf-8")
-    needle = "](%s)" % link
-    lines = [i + 1 for i, l in enumerate(text.splitlines()) if needle in l]
+    needle = "](%s" % link
+    span = _link_span(link)
+    lines = [i + 1 for i, l in enumerate(text.splitlines()) if span.search(l)]
     if not lines:
         p.unresolved = ["link span not found in installed SKILL.md"]
         return p
     origin_bytes = target.read_bytes()
-    origin_rel = target.relative_to(oroot.resolve()).as_posix()
-    new_md = text.replace(needle, "](%s)" % dest_name).encode("utf-8")
+    new_md = span.sub(lambda m: "](%s" % dest_name, text).encode("utf-8")
     note = CONNECTOR_NOTE if "CONNECTOR" in dest_name.upper() else ""
     new_res = (NOTICE.format(origin="%s@%s" % (origin_rel, origin.get("commit") or "?"), sha=sha(origin_bytes))
                + note).encode() + origin_bytes
     p.classification, p.rule_id, p.rule_version = "DETERMINISTIC_REPAIR_AVAILABLE", "RES-LOCAL-1", 1
     p.evidence.append({"origin_file": origin_rel, "origin_sha256": sha(origin_bytes), "origin_commit": origin.get("commit")})
     p.files = [
-        {"path": "SKILL.md", "action": "replace_spans", "lines": lines, "old": needle, "new": "](%s)" % dest_name,
+        {"path": "SKILL.md", "action": "replace_spans", "lines": lines, "old": needle, "new": "](%s" % dest_name,
          "before_sha256": sha(md), "after_sha256": sha(new_md)},
         {"path": dest_name, "action": "add", "before_sha256": None, "after_sha256": sha(new_res),
          "content_from": origin_rel}]
@@ -409,6 +472,14 @@ def _plan_res_local(f: dict, *, home: Path, category: str, origin: dict | None) 
 
 # --- Repair Executor -------------------------------------------------------------------------------
 
+def skill_path(home: Path, category: str, skill: str) -> Path:
+    """home/skills/<category>/<skill>, with every component checked for links (refuses `..` and separators)."""
+    for part in (category, skill):
+        if not isinstance(part, str) or part in ("", ".", "..") or "/" in part or "\\" in part or ":" in part:
+            raise RepairError("unsafe category or Skill name: %r" % (part,))
+    return plain_dir(Path(home) / "skills" / category / skill)
+
+
 def build_candidate(plan: dict, finding_id: str, *, home: Path, origins: dict[str, dict], out_dir: Path) -> dict:
     """Recompute the proposal from the live state, require it to equal the plan, then write an isolated candidate."""
     if body_digest(plan, "plan_sha256") != plan.get("plan_sha256"):
@@ -417,11 +488,11 @@ def build_candidate(plan: dict, finding_id: str, *, home: Path, origins: dict[st
     if not prop or prop["classification"] != "DETERMINISTIC_REPAIR_AVAILABLE" or prop["rule_id"] not in RULES:
         raise RepairError("no deterministic repair for %s" % finding_id)
     skill = prop["preconditions"][0]["skill_dir"]
-    skill_dir = Path(home) / "skills" / plan["category"] / skill
+    skill_dir = skill_path(home, plan["category"], skill)
     if dir_digest(skill_dir) != prop["preconditions"][0]["sha256"]:
         raise RepairError("installed Skill changed since planning")
     finding = {"finding_id": finding_id, "kind": "BROKEN_RELATIVE_RESOURCE", "skill": skill,
-               "link": prop["files"][0]["old"][2:-1], "reproduction": prop["reproduction"]}
+               "link": prop["files"][0]["old"][2:], "reproduction": prop["reproduction"]}
     again = _plan_res_local(finding, home=home, category=plan["category"], origin=origins.get(skill))
     if [dict(f) for f in again.files] != prop["files"] or again.preconditions != prop["preconditions"]:
         raise RepairError("live state no longer produces the planned change")
@@ -442,18 +513,57 @@ def build_candidate(plan: dict, finding_id: str, *, home: Path, origins: dict[st
     diff = list(difflib.unified_diff((skill_dir / "SKILL.md").read_text(encoding="utf-8").splitlines(),
                                      (cand / "SKILL.md").read_text(encoding="utf-8").splitlines(),
                                      "installed/SKILL.md", "candidate/SKILL.md", n=0, lineterm=""))
+    added = {}
+    for f in prop["files"]:
+        if f["action"] == "add":
+            data = (cand / f["path"]).read_bytes()
+            try:
+                added[f["path"]] = data.decode("utf-8")
+            except UnicodeDecodeError:
+                added[f["path"]] = "(binary, %d bytes)" % len(data)
     rec = {"schema": "uvp.repair-candidate/1", "plan_sha256": plan["plan_sha256"], "finding_id": finding_id,
            "rule": "%s v%s" % (prop["rule_id"], prop["rule_version"]), "skill": skill,
            "installed_digest": prop["preconditions"][0]["sha256"], "candidate_dir": str(cand),
            "candidate_digest": dir_digest(cand), "changed_files": changed,
-           "candidate_files": {k: files[k] for k in changed}, "diff": diff}
+           "candidate_files": {k: files[k] for k in changed}, "diff": diff, "added_files": added}
     (Path(out_dir) / "CANDIDATE.json").write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
     return rec
 
 
+def _same_path(a, b) -> bool:
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _remove_tree(p: Path) -> None:
+    if is_redirect(p):
+        raise RepairError("refusing to remove a link or junction: %s" % p)
+    shutil.rmtree(p)
+
+
+def _write_journal(journal: Path, data: dict) -> None:
+    Path(journal).write_text(json.dumps(data) + "\n", encoding="utf-8")
+
+
+def _clear_retryable(journal: Path, backup_dir: Path, installed_digest: str, skill_dir: Path) -> None:
+    """A journal left by an apply that failed before the swap, with the Skill still at its original bytes, does not
+    block a retry: it is kept as journal-...failed-N.json and the partial backup is removed."""
+    if not Path(journal).exists():
+        return
+    j = json.loads(Path(journal).read_text(encoding="utf-8"))
+    if j.get("state") not in ("STARTED", "FAILED_RESTORED") or dir_digest(skill_dir) != installed_digest:
+        return
+    if Path(backup_dir).exists():
+        _remove_tree(Path(backup_dir))
+    n = 1
+    while Path(journal).with_name("%s.failed-%d.json" % (Path(journal).stem, n)).exists():
+        n += 1
+    os.replace(journal, Path(journal).with_name("%s.failed-%d.json" % (Path(journal).stem, n)))
+
+
 def apply_candidate(*, home: Path, plan: dict, candidate: dict, approved_digest: str, ledger: Path,
                     backup_dir: Path, journal: Path) -> dict:
-    """Apply one approved candidate to a disposable home. Every precondition is re-checked immediately before."""
+    """Apply one approved candidate to a disposable home. Every precondition is re-checked immediately before,
+    and a failed swap puts the original Skill folder back."""
     home = plain_dir(Path(home))
     if not (home / MARKER).is_file():
         raise RepairError("target home is not marked disposable (%s)" % MARKER)
@@ -469,62 +579,104 @@ def apply_candidate(*, home: Path, plan: dict, candidate: dict, approved_digest:
     used = json.loads(Path(ledger).read_text(encoding="utf-8")) if Path(ledger).is_file() else []
     if any(u["candidate_digest"] == approved_digest and u["plan_sha256"] == plan["plan_sha256"] for u in used):
         raise RepairError("this approval was already consumed by a completed Apply (replay refused)")
-    skill_dir = home / "skills" / plan["category"] / candidate["skill"]
+    skill_dir = skill_path(home, plan["category"], candidate["skill"])
     if dir_digest(skill_dir) != candidate["installed_digest"]:
         raise RepairError("target Skill changed since the candidate was built")
-    if Path(backup_dir).exists() or Path(journal).exists():
-        raise RepairError("backup or journal path already exists")
-    before_files = dir_files(skill_dir)
-    Path(journal).write_text(json.dumps({"state": "STARTED", "skill_dir": str(skill_dir)}) + "\n", encoding="utf-8")
-    shutil.copytree(skill_dir, Path(backup_dir) / candidate["skill"], symlinks=True)
-    if dir_files(Path(backup_dir) / candidate["skill"]) != before_files:
-        raise RepairError("backup differs from the installed Skill; nothing applied")
     staged = skill_dir.with_name(skill_dir.name + ".uvp-new")
     old = skill_dir.with_name(skill_dir.name + ".uvp-old")
-    if staged.exists() or old.exists():
-        raise RepairError("staging path exists")
-    shutil.copytree(cand, staged, symlinks=True)
-    if dir_digest(staged) != approved_digest:
-        shutil.rmtree(staged)
-        raise RepairError("staged copy differs from the approved candidate")
-    os.replace(skill_dir, old)
-    os.replace(staged, skill_dir)
-    shutil.rmtree(old)
+    if os.path.lexists(staged) or os.path.lexists(old):
+        raise RepairError("leftover %s or %s from an earlier run; inspect and remove it first" % (staged.name, old.name))
+    _clear_retryable(Path(journal), Path(backup_dir), candidate["installed_digest"], skill_dir)
+    if Path(backup_dir).exists() or Path(journal).exists():
+        raise RepairError("backup or journal path already exists")
+    backup = Path(backup_dir) / candidate["skill"]
+    before_files = dir_files(skill_dir)
+    record = {"state": "STARTED", "skill_dir": str(skill_dir), "backup": str(backup),
+              "original_digest": candidate["installed_digest"], "original_files": before_files,
+              "changed_files": candidate["changed_files"]}
+    _write_journal(journal, record)
+    swapped = False
+    try:
+        shutil.copytree(skill_dir, backup, symlinks=True)
+        if dir_files(backup) != before_files:
+            raise RepairError("backup differs from the installed Skill")
+        shutil.copytree(cand, staged, symlinks=True)
+        if dir_digest(staged) != approved_digest:
+            raise RepairError("staged copy differs from the approved candidate")
+        os.replace(skill_dir, old)
+        os.replace(staged, skill_dir)
+        swapped = True
+    except BaseException as exc:
+        problems = []
+        for leftover in (staged,):
+            if os.path.lexists(leftover):
+                try:
+                    _remove_tree(leftover)
+                except (OSError, RepairError) as e:
+                    problems.append("could not remove %s: %s" % (leftover, e))
+        if os.path.lexists(old) and not os.path.lexists(skill_dir):
+            try:
+                os.replace(old, skill_dir)
+            except OSError as e:
+                problems.append("could not move %s back: %s" % (old, e))
+        try:
+            restored = not problems and not os.path.lexists(old) and dir_digest(skill_dir) == candidate["installed_digest"]
+        except RepairError as e:
+            restored, problems = False, problems + [str(e)]
+        record.update(state="FAILED_RESTORED" if restored else "FAILED_NEEDS_MANUAL", error=str(exc)[:300],
+                      problems=problems)
+        _write_journal(journal, record)
+        raise RepairError("apply failed (%s); %s" % (exc, "the original Skill is in place and you can retry"
+                          if restored else "MANUAL INSPECTION REQUIRED: " + "; ".join(problems or ["Skill differs"])))
+    leftover = None
+    try:
+        _remove_tree(old)
+    except (OSError, RepairError):
+        leftover = str(old)
     installed = dir_digest(skill_dir)
-    state = "COMMITTED" if installed == approved_digest else "MISMATCH"
-    Path(journal).write_text(json.dumps({"state": state, "skill_dir": str(skill_dir), "installed_digest": installed,
-                                         "original_digest": candidate["installed_digest"],
-                                         "original_files": before_files, "changed_files": candidate["changed_files"],
-                                         "backup": str(Path(backup_dir) / candidate["skill"])}) + "\n", encoding="utf-8")
+    state = "COMMITTED" if swapped and installed == approved_digest else "MISMATCH"
+    record.update(state=state, installed_digest=installed, leftover=leftover)
+    _write_journal(journal, record)
     if state != "COMMITTED":
         raise RepairError("installed bytes differ from the approved candidate (journal MISMATCH; restore from backup)")
     used.append({"plan_sha256": plan["plan_sha256"], "candidate_digest": approved_digest, "finding_id": candidate["finding_id"]})
     Path(ledger).write_text(json.dumps(used, indent=2) + "\n", encoding="utf-8")
-    return {"state": state, "installed_digest": installed, "backup": str(Path(backup_dir) / candidate["skill"])}
+    if leftover:
+        raise RepairError("repair applied, but %s could not be removed; Hermes may list it, so remove it" % leftover)
+    return {"state": state, "installed_digest": installed, "backup": str(backup)}
 
 
-def rollback_candidate(*, home: Path, journal: Path) -> dict:
+def rollback_candidate(*, home: Path, journal: Path, expected_skill_dir: Path, expected_backup: Path) -> dict:
+    """Restore the Skill from the backup. Acts only on the Skill folder and backup that the caller derives from
+    the work directory's own state, never on paths taken from the journal alone."""
+    home = plain_dir(Path(home))
+    if not (home / MARKER).is_file():
+        raise RepairError("target home is not marked disposable (%s)" % MARKER)
     j = json.loads(Path(journal).read_text(encoding="utf-8"))
     if j.get("state") == "ROLLED_BACK":
         raise RepairError("this repair was already rolled back")
     if j.get("state") != "COMMITTED":
         return {"classification": "INTERRUPTED_RECOVERY_NOT_VERIFIED", "journal_state": j.get("state"),
                 "action": "none; manual inspection required"}
-    home = plain_dir(Path(home))
-    skill_dir, backup = Path(j["skill_dir"]), Path(j["backup"])
-    if skill_dir.parent.parent.parent != home or is_redirect(skill_dir):
-        raise RepairError("journal points outside the target home")
+    for key, expected in (("skill_dir", expected_skill_dir), ("backup", expected_backup)):
+        got = str(j.get(key) or "")
+        if ".." in Path(got).parts or not _same_path(got, expected):
+            raise RepairError("journal %s does not match the Skill this work directory repaired; nothing touched" % key)
+    skill_dir = plain_dir(Path(expected_skill_dir))
+    if not skill_dir.resolve().is_relative_to(home.resolve()) or skill_dir.parent.parent.parent != home:
+        raise RepairError("Skill folder is not inside the target home; nothing touched")
+    backup = plain_dir(Path(expected_backup))
     if dir_digest(skill_dir) != j["installed_digest"]:
         raise RepairError("the Skill changed after the repair; rollback refused (nothing touched)")
     if dir_files(backup) != j["original_files"]:
         raise RepairError("backup does not match the pre-repair bytes; rollback refused (nothing touched)")
-    shutil.rmtree(skill_dir)
+    _remove_tree(skill_dir)
     shutil.copytree(backup, skill_dir, symlinks=True)
     restored = dir_files(skill_dir)
     affected = {p: {"before": j["original_files"].get(p), "after_rollback": restored.get(p),
                     "byte_identical": j["original_files"].get(p) == restored.get(p)} for p in j["changed_files"]}
     ok = restored == j["original_files"]
     j["state"] = "ROLLED_BACK" if ok else "ROLLBACK_MISMATCH"
-    Path(journal).write_text(json.dumps(j) + "\n", encoding="utf-8")
+    _write_journal(journal, j)
     return {"classification": "ROLLED_BACK" if ok else "ROLLBACK_MISMATCH", "restored_digest": dir_digest(skill_dir),
             "original_digest": j["original_digest"], "whole_skill_byte_identical": ok, "affected_files": affected}

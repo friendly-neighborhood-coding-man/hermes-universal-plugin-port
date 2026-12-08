@@ -109,6 +109,30 @@ class RepairCliTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("run `doctor` first", err)
 
+    def test_rollback_that_did_nothing_is_not_recorded_as_rolled_back(self):
+        (self.home / "skills" / "claude-code-imports" / "s").mkdir()
+        (self.work / "journal-F1.json").write_text(json.dumps({"state": "STARTED"}))
+        rc, out, _ = self.main("rollback", "--work", str(self.work), "--finding", "F1")
+        self.assertEqual(rc, 0)
+        self.assertIn("INTERRUPTED_RECOVERY_NOT_VERIFIED", out)
+        st = U.load(self.work)
+        self.assertNotIn("rolled_back", st["steps"])
+        self.assertEqual(len(st["steps"]["rollback_attempts"]), 1)
+
+    def test_skills_in_refuses_a_linked_category_folder(self):
+        import os
+        import subprocess
+        if os.name != "nt":
+            self.skipTest("Windows junction")
+        real = self.root / "real"
+        (real / "x").mkdir(parents=True)
+        (real / "x" / "SKILL.md").write_text("x")
+        os.rmdir(self.home / "skills" / "claude-code-imports")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.home / "skills" / "claude-code-imports"), str(real)],
+                       check=True, capture_output=True)
+        with self.assertRaises(U.CliError):
+            U.skills_in(self.home, "claude-code-imports")
+
 
 if __name__ == "__main__":
     unittest.main()
