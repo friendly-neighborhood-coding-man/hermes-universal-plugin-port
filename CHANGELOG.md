@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased: Codex and Antigravity skills-only staging (catalog line, on f68b90a)
+
+- New `port_cli.py stage-skills --source-format {codex,antigravity}` stages the Skills of a local Codex (`.codex-plugin/plugin.json`) or Antigravity (`.antigravity-plugin/plugin.json`, else `plugin.json`, with additive extra skill folders) checkout as an inert Hermes skill plugin. It needs `--approve` and a declared 40-character commit, and `--allow-partial` once anything is excluded. Nothing is installed, enabled or run.
+- The exclusion report lists every MCP file (`.mcp.json`, `mcp.json`, `mcp_config.json`, case-insensitive, or a manifest `mcpServers` path or object), every manifest-declared host component, every source entry outside the staged skill folders, and every non-document file inside a skill folder.
+- Refused: links, junctions and hard links (catalog `port_core` hardening), paths that leave the source, a skill folder that is the source root, credential-like files, and a source that changes while it is being staged. Skill folders are copied from the sealed, hash-checked snapshot.
+- The README documents the supported validate → install → enable → remove sequence using Hermes's own commands. A package that fails `hermes plugins validate` is staged, not installable.
+- Claude/Cowork: `stage_claude_skill_bundle` is now a thin wrapper, and its staged output for the pinned pilot is byte-identical to the catalog pin. Two cases now fail closed on every format: a credential-like file in the source, and a skill folder that is the source root. A Claude skill folder with a skipped name such as `build` or `dist` was already not admitted.
+- Not included: anything from v0.7.0. The catalog exclusions of `f68b90a` are unchanged.
+
 ## 0.4.3-BYTECODE-GATE (candidate) — 2026-11-08
 
 Built from `Hermes-Universal-Port-v0.4.2-OPERATOR-APPROVAL.zip` (SHA-256 `b3eefeed…0748`, unchanged). This release addresses the P0 in the independent review of v0.4.2, which was run on a v0.4.1 tree patched with the v0.4.2 diff. The full diff against v0.4.2 is in `V0.4.3_DIFF.patch`.

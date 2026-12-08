@@ -30,6 +30,36 @@ The pinned target is Anthropic's Apache-2.0 `knowledge-work-plugins/product-mana
 
 This holds for all three pilot Skills. Both failures are real Hermes behaviour, not simulated. Each adaptation is recorded with before and after SHA-256 in `ADAPTATION_MANIFEST.json`, and `original/` stays byte-identical.
 
+## Preview: Codex and Antigravity skills-only staging
+
+UVP can stage the **Skills** of a local Codex or Antigravity plugin checkout as an inert Hermes skill plugin. Only `SKILL.md` folders are registered; every other component stays out. UVP itself never installs, enables or runs the result.
+
+| Format | Manifest UVP reads | Skill folders |
+|---|---|---|
+| Codex (`--source-format codex`) | `.codex-plugin/plugin.json` | manifest `skills`, else `skills/` |
+| Antigravity (`--source-format antigravity`) | `.antigravity-plugin/plugin.json`, else root `plugin.json` (`.gemini-plugin/` is not supported) | `skills/` plus the manifest's extra `skills` folders |
+
+Never ported: MCP/OAuth servers (`.mcp.json`, `mcp.json`, `mcp_config.json` or a manifest `mcpServers` entry; names are listed, nothing is connected), hooks, rules, agents, commands, apps, LSP servers, workflows and any other source entry outside the staged skill folders. Non-document files inside a skill folder (scripts, YAML, binaries) are copied as untrusted files: Hermes can show them to the model, and UVP has not verified running them. Staging refuses links, junctions and hard links, paths that leave the source, a skill folder that is the source root, and credential-like files (`.env*`, `.netrc`, `token.json`, SSH keys, `*.pem` and similar). The `--commit` value is declared provenance only, not verified against the local bytes.
+
+Supported operator sequence, on a disposable `HERMES_HOME` only:
+
+1. **Stage and review the exclusions.** Run without `--allow-partial` first. The refusal lists everything that will not be ported.
+   ```sh
+   python port_cli.py stage-skills <local checkout> <stage dir> --source-format codex --commit <40-char sha> --approve
+   python port_cli.py stage-skills <local checkout> <stage dir> --source-format codex --commit <40-char sha> --approve --allow-partial
+   ```
+   Read `<stage dir>/<name>/PORTING_REPORT.json` and `REVIEW_REQUIRED.md`. `<name>` is `ported-codex-<manifest name>` or `ported-antigravity-<manifest name>`.
+2. **Validate with Hermes.** `hermes plugins validate <stage dir>/<name>` must report `ok`. If Hermes's security scan fails, the package is **staged, not installable**: do not install it, and do not bypass the scan.
+3. **Install** through Hermes's user-plugin directory. The target must not exist yet:
+   ```sh
+   cp -R <stage dir>/<name> "$HERMES_HOME/plugins/<name>"
+   # PowerShell: Copy-Item -Recurse <stage dir>\<name> "$env:HERMES_HOME\plugins\<name>"
+   ```
+4. **Enable** without granting tool overrides: `hermes plugins enable <name> --no-allow-tool-override`. Start a new Hermes process. Each skill is available as `/<name>:<skill>`.
+5. **Remove**: `hermes plugins remove <name>` deletes the plugin directory and its `plugins.enabled` entry. Hermes keeps its own bookkeeping: an empty `plugins.entries`, `_config_version`, and the `skills/.usage.json` ledger.
+
+This sequence has no UVP approval receipt, digest binding or undo journal; those exist only in the guided Claude/Cowork flow below. Skills-only compatibility means that the text is registered and resolves, and that arguments are delivered. It says nothing about model behaviour, full plugin parity or account integration.
+
 ## Quickstart (guided, disposable): Inspect → Adapt → Approve → Install → Verify → Undo
 
 Requires Python 3.12+ (tested on 3.12 and 3.14) and the Hermes CLI on `PATH` (or `HERMES_EXE`). Each step is one command. Every step that downloads, stages, approves or installs needs its own explicit input. Each step prints the exact next command.
