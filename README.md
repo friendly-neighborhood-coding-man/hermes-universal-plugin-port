@@ -1,8 +1,8 @@
 # Hermes Universal Port
 
-**Bring Claude and Cowork skills into Hermes, and see what works before you enable them.**
+**Port Claude and Cowork skills to Hermes, or try skills-only staging for Codex and Antigravity.**
 
-Copied a skill only to find its slash command missing or get `Path traversal ('..') is not allowed` when it opens a referenced file? UVP inspects the skill, shows what won't carry over, and lets you review supported adaptations before installing.
+Copied a Claude or Cowork skill only to find its slash command missing or get `Path traversal ('..') is not allowed` when it opens a referenced file? UVP inspects the skill, shows what won't carry over, and lets you review supported adaptations before installing.
 
 ## Start here
 
@@ -12,7 +12,7 @@ Listed as a [community plugin in the Hermes catalog](https://github.com/NousRese
 hermes plugins install universal-plugin-port
 ```
 
-This installs UVP, not any imported skill. To inspect an existing local checkout offline, run `/universal-port probe-local <absolute path>` in the local Hermes CLI or TUI. To adapt a Claude or Cowork skill and verify the result, see the [guided workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo).
+This installs UVP, not any imported skill. To inspect an existing local checkout offline, run `/universal-port probe-local <absolute path>` in the local Hermes CLI or TUI. To adapt a Claude or Cowork skill and verify the result, see the [guided workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo). Already imported skills with Hermes's own `hermes import-agent`? The [Migration Doctor](#migration-doctor-fix-a-broken-document-link-after-hermes-import-agent) finds a document link the import broke and repairs it only after you approve the exact change.
 
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. Use a disposable Hermes home; a disposable `HERMES_HOME` is **not** an OS sandbox.
 
@@ -43,6 +43,33 @@ This holds for all three pilot Skills. Both failures are real Hermes behaviour, 
 The Hermes arXiv slash command is disabled by default. To let it ask for approval in an attached local CLI or TUI, set `plugins.entries.universal-plugin-port.settings.arxiv_enabled` to the YAML boolean `true` in that profile's `config.yaml`. Each request still needs its exact digest and fresh Hermes approval. The former process-wide environment setting has no effect.
 
 New domain preferences and arXiv receipts are stored under the active profile's `plugin-data/universal-plugin-port/uvp-data/` and `plugin-data/universal-plugin-port/uvp-evidence/`. If the new preferences file is absent, UVP reads existing preferences in `uvp-data/` and writes a new file only after an approved change. The original preferences and receipts remain at their original paths. UVP leaves existing receipts in place and does not import them into the new directory.
+
+## Migration Doctor: fix a broken document link after `hermes import-agent`
+
+Hermes's official `agent-importers` plugin copies each skill folder into `skills/claude-code-imports/` (or `codex-imports/`, `cursor-imports/`). A link in `SKILL.md` that points outside that folder, such as `../../GUIDE.md`, then fails in Hermes with `Path traversal ('..') is not allowed.` The Doctor finds such links and repairs them only with your approval of the exact bytes. It works on Claude Code, Codex and Cursor imports. It is separate from the Codex/Antigravity staging preview above, which does not use it.
+
+Use a disposable Hermes home that holds an empty `.uvp-disposable` file and into which `hermes import-agent` has already written. Keep the original source checkout: the repair copies the missing document from it.
+
+```sh
+python uvp_repair.py doctor    --home <home> --work <new dir outside the home> --origin <skill>=<source dir>::<path/to/skill>
+python uvp_repair.py plan      --work <work>
+python uvp_repair.py candidate --work <work> --finding <ID marked DETERMINISTIC_REPAIR_AVAILABLE>
+python uvp_repair.py apply     --work <work> --finding <ID> --approve-digest <candidate_digest>
+#   then type APPLY <last 12 characters of the digest> at the prompt
+python uvp_repair.py verify    --work <work>
+python uvp_repair.py rollback  --work <work> --finding <ID>
+```
+
+- **doctor** runs a fresh process in the home's own Hermes runtime. It locates every imported skill and tries every local link, using only the skill-catalog and file-safety helpers the Hermes plugin guide documents as public. A static scan runs alongside. Each problem gets a finding ID: `BROKEN_RELATIVE_RESOURCE`, `DECLARED_DEPENDENCIES_UNVERIFIED` or `HOST_ARGUMENT_TOKEN`.
+- **plan** has one rule, `RES-LOCAL-1`: copy the linked document from the pinned source next to `SKILL.md`, with a change notice, and rewrite the link. Everything else is reported as `DEPENDENCY_ACTION_REQUIRED`, `INSUFFICIENT_EVIDENCE`, `REQUIRES_USER_DECISION` or `UNSUPPORTED`, never guessed.
+- **candidate** builds the repaired skill in the work directory and prints the diff and its digest. The installed skill is not touched.
+- **apply** needs the candidate's digest and the typed confirmation in an interactive terminal. There is no flag that skips the prompt. It refuses a wrong digest, a candidate that changed after you reviewed it, a changed plan or target skill, a replayed approval, a home without the marker, and links, junctions or hard links. The backup, journal and one-time ledger stay in the work directory.
+- **verify** reports `INSTALL_INTEGRITY`, `RUNTIME_VERIFICATION`, `FUNCTIONAL_COMPATIBILITY` and `REPAIR_VERIFICATION` separately. Any `FAIL` or `NOT_VERIFIED` makes the final gate `HOLD`.
+- **rollback** refuses if the skill changed after the repair, restores the backup, and compares every affected file with its bytes from before the repair. It runs once per repair.
+
+Tested on Hermes v0.23.6 with the official `agent-importers` plugin and two synthetic skills ([walkthrough](docs/MIGRATION_DOCTOR.md)). Hermes refused the imported link; after the approved repair Hermes's `skill_view` opened it; after rollback the skill was byte-identical to the import and the link failed again.
+
+Limits: disposable homes only, and skills only. The Doctor does not install packages, connect MCP servers or accounts, run skill code, or call a model, so the repaired skill's behaviour is not verified. It does not check slash-command resolution (`HOST_ARGUMENT_TOKEN` is report-only) and does not drive the importer for you.
 
 ## Preview: Codex and Antigravity skills-only staging
 
@@ -128,7 +155,7 @@ Hermes's `agent-importers` plugin documents that it copies Skills into `~/.herme
 - rewrites only what a deterministic, evidence-pinned rule covers;
 - installs as a namespaced plugin with rollback.
 
-This comparison is **documentation-based**: the official importer was **not executed**, so whether its copy hits the same two failures is NOT_RUN ([`importer_comparison.py`](importer_comparison.py)).
+This comparison is **documentation-based** ([`importer_comparison.py`](importer_comparison.py)). The 0.7.1 Migration Doctor test ran the official importer on a synthetic skill and reproduced the broken document link; the slash-command case was not checked.
 
 ## Honest limits
 

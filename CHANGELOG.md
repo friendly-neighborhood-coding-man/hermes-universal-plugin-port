@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1: Migration Doctor on the catalog line
+
+- New `uvp_repair.py` with `doctor`, `plan`, `candidate`, `apply`, `verify` and `rollback`, built on `migration_repair.py`. It works on skills that Hermes's official `agent-importers` plugin (`hermes import-agent`) wrote into a disposable home, and repairs one thing: a document link that leaves the skill folder (`RES-LOCAL-1`, copied from the pinned source with a change notice). Everything else is reported, not repaired. See [docs/MIGRATION_DOCTOR.md](docs/MIGRATION_DOCTOR.md).
+- Ported from the v0.7.0 snapshot `e8999db` with these changes. The runtime check uses only the skill-catalog and file-safety helpers that the Hermes plugin guide documents as public, and no longer calls `skill_view` or `agent.skill_commands`. Skill, candidate, backup and source trees refuse hard links as well as links and junctions, and operator paths use the catalog `port_core` checks. The hidden `--test-driver` apply flag is removed, so typed confirmation in an interactive terminal is the only way to apply. The Doctor refuses a home without `.uvp-disposable`. Rollback refuses a skill or backup that changed after the repair, runs once per repair, and reports a byte comparison for every affected file.
+- Not included from v0.7.0: the official-import preflight and apply scripts, `official_import_assurance.py`, the extra repair rules in `repair_rules.py`, the dogfood scripts, reports and evidence, and the CI workflow. The catalog exclusions of `f68b90a` are unchanged.
+- Unchanged: Claude/Cowork staging and the guided flow, and the Codex/Antigravity skills-only staging preview. Their staged output for the pinned sources is byte-identical to 0.6.1.
+
 ## 0.6.1: Codex and Antigravity skills-only staging preview
 
 - New `port_cli.py stage-skills --source-format {codex,antigravity}` stages the Skills of a local Codex (`.codex-plugin/plugin.json`) or Antigravity (`.antigravity-plugin/plugin.json`, else `plugin.json`, with additive extra skill folders) checkout as an inert Hermes skill plugin. It needs `--approve` and a declared 40-character commit, and `--allow-partial` once anything is excluded. Nothing is installed, enabled or run.
