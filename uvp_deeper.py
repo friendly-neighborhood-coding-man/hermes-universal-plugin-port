@@ -662,13 +662,11 @@ def run_deeper(fixture_dir, *, image: str = DEFAULT_IMAGE, run_timeout: float = 
             failed = [c["id"] for c in pf["checks"] if c["ran"] and not c["passed"]]
             report["incomplete_reasons"].append(
                 f"isolation preflight failed ({', '.join(failed) or 'not run'}); the fixture was not launched")
-            return report
-        runs = {}
+            selected = []
         for p in selected:
             b = s.run_scenario(p["baseline"])
             v = s.run_scenario(p["variant"])
             report["runs"] += [b, v]
-            runs[p["id"]] = (b, v)
             for r in (b, v):
                 if not r["executed"]:
                     report["incomplete_reasons"].append(f"{r['run_id']} did not run: {'; '.join(r['notes'])}")

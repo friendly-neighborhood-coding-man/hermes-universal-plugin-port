@@ -288,6 +288,9 @@ def test_egress_reachable_stops_before_fixture_launch():
     assert ids["egress_blocked_tcp"]["ran"] is True and ids["egress_blocked_tcp"]["passed"] is False
     assert fixture_launches(fake.calls) == []
     assert r["fixture_launch_count"] == 0
+    # an INCOMPLETE report still says which checks ran and carries a summary
+    assert "preflight: egress_blocked_tcp (FAILED)" in r["checks"]["ran"]
+    assert r["summary"]["pairs"] == {}
 
 
 def test_public_dns_resolving_stops_before_fixture_launch():
