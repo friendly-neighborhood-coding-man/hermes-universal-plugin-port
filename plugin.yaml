@@ -1,11 +1,12 @@
 name: universal-plugin-port
-version: 0.8.0
+version: 0.9.0
 requires_hermes: ">=0.22.7"
 description: >-
   Inspect and stage foreign packages with fresh operator approval and profile-scoped storage.
   Local Hermes CLI or TUI approval gates URL conversion, OpenClaw inspection and installation.
   OpenClaw JavaScript inspection is unsandboxed. Foreign role previews are offline and live
   delegation is excluded. Optional arXiv access is off by default and scoped to the active profile.
+  Essential (uvp_essential.py) is a read-only pre-install review command for local Skill folders.
 provides_tools:
   - port_probe
   - port_fetch

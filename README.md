@@ -4,9 +4,9 @@
 
 Copied a Claude or Cowork skill only to find its slash command missing or get `Path traversal ('..') is not allowed` when it opens a referenced file? UVP inspects the skill, shows what won't carry over, and lets you review supported adaptations before installing.
 
-## Install UVP 0.8.0
+## Install UVP 0.9.0
 
-The one-command install is **not public yet**. The 0.8.0 release candidate is a local build. The review handoff records the exact commit and native install results from a disposable Hermes 1.0.0 home. The public GitHub URL below has **not** been tested, because nothing is published yet. A scanner verdict is not a release approval.
+The one-command install is **not public yet**. The 0.9.0 release candidate is a local build. The review handoff records the exact commit and native install results from a disposable Hermes 1.0.0 home. The public GitHub URL below has **not** been tested, because nothing is published yet. A scanner verdict is not a release approval.
 
 The command, once the release commit is public, is:
 
@@ -18,11 +18,27 @@ A commit cannot name its own SHA, so the exact value is published with the relea
 
 After a successful install, Hermes can prompt to enable UVP in an interactive terminal. If you left it disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. Open a new local Hermes session and run `/universal-port help`. Installing UVP and opening its help do not require a separate UVP API key or call a model.
 
-The command installs UVP itself, not an imported skill. It pins the **0.8.0 code build** and uses Hermes's custom Git install route, not a catalog-reviewed pin. If Hermes blocks installation, stop and read its findings; do not bypass the scanner. The [catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml) can still point to an older version.
+The command installs UVP itself, not an imported skill. It pins the **0.9.0 code build** and uses Hermes's custom Git install route, not a catalog-reviewed pin. If Hermes blocks installation, stop and read its findings; do not bypass the scanner. The [catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml) can still point to an older version.
 
 **First check, no model call:** `/universal-port help` was verified in Hermes 1.0.0's classic CLI after the install above. `/universal-port probe-local <absolute path to a local skill package>` is meant to show what can carry over, but in that test the classic CLI answered `BLOCKED: A local Hermes CLI or TUI operator session is required`: this is a known open issue in this release candidate, and the TUI was not tested. On the same Hermes 1.0.0 classic gateway route, the GitHub URL shortcut, `install <run_id> --confirm`, `resume` and `inspect-openclaw` keep their existing local-surface requirement and are unavailable. This does not affect the native `hermes plugins install` command. Already used `hermes import-agent`? See [Migration Doctor](#migration-doctor-fix-a-broken-document-link-after-hermes-import-agent). For the full Claude/Cowork staging and review flow, see the [guided workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo).
 
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. A disposable Hermes home is **not** an OS sandbox.
+
+## Essential (0.9.0): read-only review of a Skill folder before you install it
+
+Essential shows what in a local Skill folder deserves a look before installation: file and line, the text it found, a severity, and the web addresses the files mention. It installs nothing, runs none of the skill's code, fetches no URL, calls no model and does not change Hermes. It is a command you run yourself, separate from installation.
+
+**Default path (stock Hermes scanner only).** Point it at a separate Hermes source checkout that you trust (the folder that holds `tools/skills_guard.py`) and the skill folder. Essential refuses a Hermes folder that is the skill folder or inside it, also through a link or junction; that check does not prove the checkout is trustworthy.
+
+```sh
+python <UVP folder>/uvp_essential.py review <skill folder> --hermes-root <Hermes source folder> --no-skillspector
+```
+
+The report shows Hermes's own Skills Guard result and install decision unchanged, then UVP's notes in a separate list. Hermes scans a bounded copy of the folder: if any path was left out (a link or junction, an oversized or unreadable file), a warning directly above Hermes's verdict says that the verdict is for the copy, not for the original folder, and the review is `INCOMPLETE`. Without SkillSpector the review always ends `INCOMPLETE` (exit code 3), because that check did not run; Hermes's verdict and decision are still shown in full. Exit code 0 means the review completed; it does not mean installation was approved. The report says so under its status line, and the JSON report always carries `"authorizes_install": false`; read Hermes's decision, which applies to the copied snapshot. A web address is listed as "reference found"; Essential never says it was contacted. Essential needs Python 3.11 or later.
+
+**Optional: NVIDIA SkillSpector.** Essential does not download or install it, and never looks for it on PATH or in the current folder. If you install SkillSpector 2.13.9 yourself (tag `v2.13.9`, commit `9af01233e8f77a83c230829787e243e56d5c24e7`), pass the absolute path of that executable with `--skillspector <absolute path>` instead of `--no-skillspector`; a relative path, a path that cannot be resolved, or one inside the skill folder (also through a link or junction) is refused with exit code 2 before anything starts. The same rule applies to `--hermes-python`. That check is about where the program is, not what it is: an executable outside the skill folder must still be one you trust. Essential runs it in static mode (`--no-llm`) on the same bytes. Essential provides no network isolation: run it in a network-disabled environment you control (for example `docker run --network none`). A probe file (`--egress-probe`), your declared setup (`--egress`) and proxy settings are all shown as unverified, operator-supplied information, and the network warning stays on.
+
+**What INCOMPLETE means.** Exit code 3 and `Review status: INCOMPLETE` mean something was not checked: a scanner was missing, timed out, failed or gave invalid output, SkillSpector was not the pinned version or reported partial coverage, a file was skipped (link, size or count limit), or dependency files were found but their vulnerability check was limited or unknown. The report lists each gap. An incomplete review is never a clean scan, and a complete one with no findings still does not mean the skill is safe. Details: [docs/ESSENTIAL_0.9.0.md](docs/ESSENTIAL_0.9.0.md).
 
 ## Before and after: one tested package
 
