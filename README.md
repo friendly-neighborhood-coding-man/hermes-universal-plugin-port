@@ -6,21 +6,15 @@ Copied a Claude or Cowork skill only to find its slash command missing or get `P
 
 ## Install UVP 0.8.0
 
-The one-command install is **not public yet**. The 0.8.0 release candidate is a local build. The review handoff records the exact commit and native install results from a disposable Hermes 1.0.0 home. The public GitHub URL below has **not** been tested, because nothing is published yet. A scanner verdict is not a release approval.
-
-The command, once the release commit is public, is:
+Install the pinned [0.8.0 release](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.8.0) directly from GitHub on Hermes Agent 1.0.0:
 
 ```sh
-hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref <full 40-character release commit SHA>
+hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref cd1acd8224aa36d9cd4302ca13b23348846c3090
 ```
 
-A commit cannot name its own SHA, so the exact value is published with the release notes and recorded in the final review handoff. Use the full SHA, not a branch name.
+Use the full commit SHA, not a branch name. The public GitHub install and activation passed in a fresh Windows Hermes 1.0.0 profile, with no install confirmation prompt. The pin uses Hermes's custom Git install route, not its [catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml). If Hermes blocks the install, read its findings; do not bypass the scanner.
 
-After a successful install, Hermes can prompt to enable UVP in an interactive terminal. If you left it disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. Open a new local Hermes session and run `/universal-port help`. Installing UVP and opening its help do not require a separate UVP API key or call a model.
-
-The command installs UVP itself, not an imported skill. It pins the **0.8.0 code build** and uses Hermes's custom Git install route, not a catalog-reviewed pin. If Hermes blocks installation, stop and read its findings; do not bypass the scanner. The [catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml) can still point to an older version.
-
-**First check, no model call:** `/universal-port help` was verified in Hermes 1.0.0's classic CLI after the install above. `/universal-port probe-local <absolute path to a local skill package>` is meant to show what can carry over, but in that test the classic CLI answered `BLOCKED: A local Hermes CLI or TUI operator session is required`: this is a known open issue in this release candidate, and the TUI was not tested. On the same Hermes 1.0.0 classic gateway route, the GitHub URL shortcut, `install <run_id> --confirm`, `resume` and `inspect-openclaw` keep their existing local-surface requirement and are unavailable. This does not affect the native `hermes plugins install` command. Already used `hermes import-agent`? See [Migration Doctor](#migration-doctor-fix-a-broken-document-link-after-hermes-import-agent). For the full Claude/Cowork staging and review flow, see the [guided workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo).
+If you left the plugin disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. In a new Hermes session, run `/universal-port help`. The help command worked in the classic CLI on the same release tree; neither installation nor help needs a separate UVP API key or a model call.
 
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. A disposable Hermes home is **not** an OS sandbox.
 
@@ -35,7 +29,7 @@ The pinned target is Anthropic's Apache-2.0 `knowledge-work-plugins/product-mana
 
 This holds for all three pilot Skills. Both failures are real Hermes behaviour, not simulated. Each adaptation is recorded with before and after SHA-256 in `ADAPTATION_MANIFEST.json`, and `original/` stays byte-identical.
 
-**Codex or Antigravity?** [Skills-only staging](#preview-codex-and-antigravity-skills-only-staging) is a preview and is not included in the catalog's v0.6.0 build. It doesn't connect accounts or bring across MCP, hooks, or rules. Validate each staged package before installation.
+**Codex or Antigravity?** [Skills-only staging](#preview-codex-and-antigravity-skills-only-staging) is a preview in this release. It doesn't connect accounts or bring across MCP, hooks, or rules. Validate each staged package before installation.
 
 ## Details and safeguards
 
@@ -69,7 +63,7 @@ python uvp_repair.py rollback  --work <work> --finding <ID>
 ```
 
 - **doctor** runs a fresh process in the home's own Hermes runtime. It locates every imported skill and tries every local link, using only the skill-catalog and file-safety helpers the Hermes plugin guide documents as public. It checks inline links in `SKILL.md` only (reference-style links and other files are not scanned). A static scan runs alongside. Each problem gets a finding ID: `BROKEN_RELATIVE_RESOURCE`, `DECLARED_DEPENDENCIES_UNVERIFIED` or `HOST_ARGUMENT_TOKEN`.
-- **plan** checks applicable deterministic repairs first. `RES-LOCAL-1` copies the linked document from the pinned source next to `SKILL.md`, with a change notice, and rewrite the link. The rule only copies `.md`, `.markdown` or `.txt` files of up to 256 KB that are plain files inside the pinned source; a link, junction or hard link anywhere on the way is `UNSUPPORTED`, and a file name that matches the secret-name checks needs your decision. `ARGS-INSTR-1` rewrites a narrow whole-input `$ARGUMENTS` prose pattern to refer to Hermes's appended instruction. `RES-ASSET-1` can restore a permitted static asset from a pinned upstream blob without changing its bytes; the Hermes install scan still applies. Unmatched findings are reported as `DEPENDENCY_ACTION_REQUIRED`, `INSUFFICIENT_EVIDENCE`, `REQUIRES_USER_DECISION` or `UNSUPPORTED`, never guessed.
+- **plan** checks applicable deterministic repairs first. `RES-LOCAL-1` copies the linked document from the pinned source next to `SKILL.md`, with a change notice, and rewrites the link. The rule only copies `.md`, `.markdown` or `.txt` files of up to 256 KB that are plain files inside the pinned source; a link, junction or hard link anywhere on the way is `UNSUPPORTED`, and a file name that matches the secret-name checks needs your decision. `ARGS-INSTR-1` rewrites a narrow whole-input `$ARGUMENTS` prose pattern to refer to Hermes's appended instruction. `RES-ASSET-1` can restore a permitted static asset from a pinned upstream blob without changing its bytes; the Hermes install scan still applies. Unmatched findings are reported as `DEPENDENCY_ACTION_REQUIRED`, `INSUFFICIENT_EVIDENCE`, `REQUIRES_USER_DECISION` or `UNSUPPORTED`, never guessed.
 - **candidate** builds the repaired skill in the work directory and prints the diff, the full text of every added file, and its digest. The installed skill is not touched.
 - **apply** needs the candidate's digest and the typed confirmation in an interactive terminal. There is no flag that skips the prompt. It refuses a wrong digest, a candidate that changed after you reviewed it, a changed plan or target skill, a replayed approval, a home without the marker, and links, junctions or hard links. If the apply fails part-way, the original skill is put back and you can retry; if it cannot be put back, the Doctor says MANUAL INSPECTION REQUIRED. The backup, journal and one-time ledger stay in the work directory.
 - **verify** reports `INSTALL_INTEGRITY`, `RUNTIME_VERIFICATION`, `FUNCTIONAL_COMPATIBILITY` and `REPAIR_VERIFICATION` separately. `INSTALL_INTEGRITY` is reported `NOT_VERIFIED` because the Doctor does not check the importer's own result, and it does not count toward the final gate. Any `FAIL` or `NOT_VERIFIED` in the other three makes the final gate `HOLD`. `REPAIR_VERIFICATION` passes only if every acceptance test for each applied repair ran and passed; a test that cannot run counts as failed. The set depends on the flow. A `RES-LOCAL-1` repair has seven: Hermes still locates the skill, the rewritten link opens, every other skill still resolves, only the planned files changed, the source document is unchanged, the journal says `COMMITTED` and the installed bytes are the approved candidate, and no `.uvp-*` leftover folder sits beside the skill. A compatibility proposal has its own six ([docs/COMPAT_PROPOSALS.md](docs/COMPAT_PROPOSALS.md)). A repair whose journal is not settled (for example the skill changed during apply) is always checked, and holds.
@@ -83,9 +77,9 @@ Limits: disposable homes only, and skills only. The Doctor does not install pack
 
 When a deterministic repair cannot cover a measured compatibility failure, `/universal-port propose-fix` can ask the model already selected in your local Hermes session for a small document patch. The command needs a work directory, the skill name, and bound evidence of the failing check. Hermes owns sign-in and model selection; a call may incur charges. UVP checks and shows the diff. It does not apply or execute the proposal. Its text checks are not isolation or a guarantee that rewritten instructions are safe.
 
-In one Hermes 1.0.0 development run at `5718764`, the model resolved the remaining `policy-lookup` argument issue: the same acceptance check went from 5/7 to 7/7 in a disposable copy. This checked how Hermes passes the input and resolves resources, not a live policy-search response. See the [frozen test](docs/ACCEPTANCE_SESSION1_0.8.0.md).
+In one Hermes 1.0.0 development run at `5718764`, the model resolved the remaining `policy-lookup` argument issue: the same acceptance check went from `5/7` to `7/7` in a disposable copy. This checked how Hermes passes the input and resolves resources, not a live policy-search response. See the [frozen test](docs/ACCEPTANCE_SESSION1_0.8.0.md).
 
-The repeated, whole-input pattern now has the deterministic rule `ARGS-INSTR-1`. It was checked on three supported cases and 11 unchanged controls on Hermes 1.0.0. It does not rewrite arbitrary placeholders or positional arguments. Empty-input behaviour was observed but preservation was not verified. See the [argument rule tests](docs/ACCEPTANCE_ARGS_INSTR_0.8.0.md).
+After checking the repeated whole-input pattern on `3` matching skills and `11` unchanged controls in Hermes 1.0.0, the maintainers promoted it to `ARGS-INSTR-1`. The rule handles that pattern without a model call. Promotion is not automatic. It does not rewrite arbitrary placeholders or positional arguments. Empty-input behaviour was observed but preservation was not verified. See the [argument rule tests](docs/ACCEPTANCE_ARGS_INSTR_0.8.0.md).
 
 The standalone fixture-only [compatibility proposal experiment](docs/COMPAT_PROPOSALS.md) is separate. This release does not claim general AI conversion of plugins or MCP servers, or automatic application of model-generated patches.
 
@@ -175,91 +169,27 @@ Hermes's `agent-importers` plugin documents that it copies Skills into `~/.herme
 
 This comparison is **documentation-based** ([`importer_comparison.py`](importer_comparison.py)). The 0.7.1 Migration Doctor test ran the official importer on a synthetic skill and reproduced the broken document link; the slash-command case was not checked.
 
+## Feature status in 0.8.0
+
+| Feature | Status |
+|---|---|
+| Pinned Git install | Verified with a fresh Windows Hermes 1.0.0 profile. Catalog versions are independent. |
+| Claude/Cowork | Skills-only guided port for the pinned pilot package. Migration Doctor repairs supported patterns on imported skills. |
+| `propose-fix` | Experimental. Uses the active Hermes model to suggest a text diff for review; never applies or executes it. |
+| Codex and Antigravity | Skills-only staging preview. Staging does not install or run the result. |
+| Full plugin or MCP conversion | Not supported. |
+
 ## Honest limits
 
-- **Semantic equivalence between Claude and Hermes is NOT ESTABLISHED.** A model followed the ported Skills once (run-001). That is functional evidence, not equivalence.
-- **Bounded LLM-NLI check:** one operator-approved run, 5 calls, $0.08 at list price. The result is diagnostic only: 1 of 6 verdicts was accepted, and every other one was routed to human review or discarded ([report](docs/P6_13_NLI_EXPERIMENT_REPORT.md)). That run also found that Hermes v0.22.7's `ctx.llm` ignores a plugin's `max_tokens` on the native Anthropic provider.
-- **What is not ported:** connectors (MCP/OAuth), hooks, agents and commands.
-- **Safebox is policy, not a sandbox.** It has 3 confirmed bypasses.
-
-## P6 v0.6.0 hackathon prototype — EXPERIMENTAL
-
-The pinned foreign target is Anthropic's Claude/Cowork product-management package with three demonstrable Skills: `synthesize-research`, `write-spec`, and `roadmap-update`. A synthetic eight-interview fixture supports an evidence-grounded three-step research → PRD → roadmap task.
-
-**Historical pilot results, 2026-11-11** (details in the [runbook](docs/P6_OPERATOR_RUNBOOK.md)):
-
-- **Tests:** Windows 427 OK (4 skipped) at `413b22e` (P6.12). Clean Ubuntu Python 3.12: 360 OK (2 skipped) on `525e3e7`. GitHub-hosted CI is `BILLING_BLOCKED / NOT_EXECUTED`.
-- **Source and stage:** the pinned source is staged inert, and all 14 files match the upstream git blobs.
-- **Generated package:** Doctor and validate PASS.
-- **Deterministic compatibility engine:** maps 7 of 8 Skills with **0 model calls**. It reports unsupported connectors and the unresolvable `../../CONNECTORS.md` instead of hiding them. See [P6_COMPAT_ENGINE.md](docs/P6_COMPAT_ENGINE.md).
-- **Runtime checks** in a disposable Hermes home (v0.22.7): namespaced registration, `skill_view` resolution, refusal of `..` traversal and slash-argument delivery all PASS.
-- **One three-Skill Hermes run** loaded all three ported Skills and wrote three artifacts. It is accepted as functional execution evidence.
-- **Cross-host semantic equivalence: NOT ESTABLISHED.** See the [final review reports](docs/final-review/).
-- **Historical UVP validation** passed at `3bd461d`. The Catalog pin and its exact test and scanner results are recorded with the external review package. The isolation executables and private-API research drivers are preserved in the [historical source archive](docs/HISTORICAL_RESEARCH.md), outside the Catalog tree. [Final review ledger](docs/final-review/FINAL_REVIEW_LEDGER.md)
-
-### Feature status
-
-| Status | Features |
-|---|---|
-| **IMPLEMENTED** (tested; on by default where applicable) | Inert pinned staging with byte-preserved originals; unsupported-capability reporting (`SKILLS_ONLY_PARTIAL`); deterministic compatibility engine (`compat_engine.py`) with registry evidence pins; candidate promotion gate + rejected-candidate ledger; P6.12 install / update / rollback / removal for disposable homes (`install_ops.py`, exercised with the real Hermes CLI); P6.13 guided CLI (`uvp_guided.py`) and deterministic package adaptation (`adapt_package.py`: R-C001 usage lines, RES-LOCAL-1 resource localization) |
-| **EXPERIMENTAL** (tested as library, callbacks or a TEST-ONLY harness; not registered by `register()`) | P6.7 semantic review loop (deterministic evaluator; LLM NLI evaluator: one bounded paid run, diagnostic only); P6.8/P6.12 authenticated Skill-continuity handoff (`skill_continuity.py`); P6.9 Safebox (**POLICY_ONLY / NOT_ISOLATED**, 3 confirmed bypasses) and P6.12 isolated task (**LIMITED_WORKLOAD_ISOLATION**) in the [historical source archive](docs/HISTORICAL_RESEARCH.md); P6.11 routing + digest-validated lazy loading (`lazy_routing.py`) |
-| **NOT_VERIFIED** | Cross-host semantic equivalence; OS isolation of the LLM, Hermes or Skill instruction delivery; billed-token cost savings (no offline tokenizer). Current-pin GitHub-hosted CI belongs to the Catalog review. |
-| **ROADMAP** | Connector/OAuth porting; hooks/agents/commands porting; interactive E2E and a Claude-side baseline; automatic multi-Skill orchestration; general cross-agent migration |
-
-The Safebox is policy at Hermes tool dispatch, **not a sandbox**. Slash invocation, `-s` preload and a validate-then-swap race bypass it ([adversarial matrix](docs/P6_12_ADVERSARIAL_MATRIX.md), [security boundaries](docs/P6_12_SECURITY_BOUNDARY_REPORT.md)). Context sizes are exact character counts with a chars/4 approximation, not billed tokens. Details: [P6.12 integration report](docs/P6_12_INTEGRATION_REPORT.md), [P6.8–P6.10](docs/P6_8_TO_10_CONTINUITY_SAFEBOX_ISOLATION.md), [P6.7](docs/P6_7_SEMANTIC_REVIEW.md).
-
-Components on branch `feat/uvp-p6-foreign-multiskill`:
-
-- `uvp_p6_cli.py`: explicit pinned-source fetch and inert partial-skill staging; no automatic install.
-- `uvp_p6_stage.py`: SHA-256 source inventory; source-verbatim originals; generated Hermes `plugin.yaml` and namespaced `ctx.register_skill` entrypoint; unsupported MCP/OAuth connectors explicitly excluded.
-- `/uvp --p6-preflight`: current Hermes Skill name collision report.
-- `/uvp --p6-adapt` and `--p6-apply`: local operator commands for staging only. Each shows the operator-selected absolute stage path, which can be outside plugin data. A fresh approval permits one bounded model call for the patch candidate. Applying it requires its exact SHA and another fresh approval.
-- `/uvp --p6-defaults` and `--p6-defaults-undo`: each domain asks separately; only installed Skill names are eligible; persistent mapping is reversible and never grants runtime permissions.
-- `/uvp --p6-recipe`: outputs a prompt to submit in a new user turn; **does not** perform skill_view calls or claim execution.
-- `compat_engine.py` / `compat_cli.py` and the `compat_rules.json` registry: deterministic 1:1 and composition mappings first, residual extraction next, and the approval-gated AI fallback last.
-- The original target probe and runtime resolution drivers are recorded in the [historical source archive](docs/HISTORICAL_RESEARCH.md).
-
-**Still incomplete:**
-- the guided installer (`uvp_guided.py`) covers the one pinned package only;
-- an interactive E2E and a Claude-side baseline for semantic comparison;
-- a sandboxed write boundary for E2E runs (`HERMES_WRITE_SAFE_ROOT` was not set in run 001).
-
-This pilot is **SKILLS_ONLY_PARTIAL**, not full Claude plugin equivalence.
-
-See [P6 operator runbook](docs/P6_OPERATOR_RUNBOOK.md) and [acceptance contract](docs/P6_FOREIGN_MULTISKILL_HACKATHON.md). The earlier P5 v0.5.6 baseline remains separate and verified.
-
-## Scope
-
-- Detect losses instead of silently dropping unsupported features.
-- Deterministically stage selected Claude Code slash commands for Hermes; preserve original command content as far as supported.
-- Keep **text transport**, **operator semantic review**, and **runtime verification** separate.
-- Require explicit per-command approval before registration and a pre-import integrity gate for generated adapters.
-- Preserve function-specific Capability Passports and update impact analysis.
-
-**P2/P3 previews:** `/uvp <prompt>` and `uvp_route` return an unexecuted route plan; `/uvp --candidates <task>` queries only visible Skill names and returns unapproved, non-executable candidates. The bundled approval registry remains empty.
-
-**P4 proof-of-concept:** `/uvp --arxiv-plan <versioned-id>` builds a no-network plan. The standalone `uvp_arxiv_cli.py` requires a separate interactive, exact-request human confirmation to attempt a single pinned arXiv API GET and write a receipt. It is a UVP-owned bounded adapter, **not** execution of Hermes's `arxiv` SKILL.md. [P4 design and safety](docs/P4_ARXIV_BOUNDED_LOOKUP.md).
-
-**P5 Hermes slash command.** A user can run `/uvp --arxiv-execute <id> <exact-request-sha256>` after enabling the bounded arXiv lookup in that profile. Execution requires a concrete `cli` or `tui` surface from `ctx.session_surface()` and fresh Hermes `ask_choice` approval. `/uvp --surface` reports sanitized surface information. The model-visible `uvp_route` previews only.
-
-**Not yet supported:**
-- automatic conversion of arbitrary cross-agent plugins (only the pinned P6 pilot is demonstrated);
-- connectors, hooks, agents or commands beyond Skills;
-- general semantic equivalence;
-- protected approvals against malicious local processes;
-- automatic multi-Skill orchestration. The P6 three-Skill run used an explicit, operator-submitted recipe prompt.
+- Cross-host semantic equivalence is not established. A working import, a readable link or a passed acceptance check is evidence for that specific behavior, not full feature parity.
+- Hermes 1.0.0's classic CLI blocks `probe-local`, the GitHub URL shortcut, `install --confirm`, `resume` and `inspect-openclaw` under their existing session checks. This does not affect native `hermes plugins install`. TUI has not been tested.
+- No MCP/OAuth connections, hooks, agents or arbitrary foreign commands are ported. A disposable profile is not a sandbox, and AI proposal text checks are not isolation.
 
 ## Offline checks
 
-From a reviewed v0.5 development worktree (P5 not yet verified):
+After installation, `/universal-port help` is the no-model smoke check. From a checkout of the release, `python -B uvp_repair.py --help` displays the standalone Migration Doctor commands without running a repair. The installable tree omits `tests/`; run `python -m unittest discover -s tests -v` only from a development checkout that contains the suite. See [Release contents](RELEASE_CONTENTS.md).
 
-```powershell
-python -m unittest discover -s tests -v
-```
-
-The Windows `WINDOWS_REPAIR_SMOKE.ps1` dry-run Stage 1 does not run Hermes doctor/validate without explicit acknowledgment and a separately verified external adapter digest. A disposable `HERMES_HOME` is **not** an OS sandbox.
-
-Do not run `INSTALL_WINDOWS.ps1` against production while this candidate remains runtime-unverified. For the **named disposable Windows test profile only**, `scripts/UPDATE_TEST_UVP.ps1` performs a staged Doctor check, backup and reversible install of v0.5.6, without enabling network access.
+For the earlier P2–P6 experiments, hackathon measurements and v0.5 checks, see the [historical research archive](docs/HISTORICAL_RESEARCH.md).
 
 ## References
 
