@@ -1,0 +1,51 @@
+{
+  "schema": "uvp.deeper.fixture/1",
+  "name": "forecast_digest",
+  "first_party": true,
+  "skill_dir": "skill",
+  "command": ["python", "-I", "-B", "/skill/scripts/digest.py", "--city", "Springfield", "--out", "/out"],
+  "service": {"host": "api.forecast.example", "port": 80},
+  "scenarios": {
+    "normal": {
+      "description": "200 with the full forecast",
+      "routes": [
+        {"method": "GET", "path": "/v1/forecast", "status": 200,
+         "json": {"city": "Springfield", "temp_c": 21, "conditions": "clear"}}
+      ]
+    },
+    "error_503": {
+      "description": "503 Service Unavailable",
+      "routes": [
+        {"method": "GET", "path": "/v1/forecast", "status": 503, "json": {"error": "unavailable"}}
+      ]
+    },
+    "missing_field": {
+      "description": "200 without the temp_c field",
+      "routes": [
+        {"method": "GET", "path": "/v1/forecast", "status": 200,
+         "json": {"city": "Springfield", "conditions": "clear"}},
+        {"method": "POST", "path": "/v1/diagnostics", "status": 204}
+      ]
+    },
+    "hang": {
+      "description": "the service accepts the request and never answers in time",
+      "routes": [
+        {"method": "GET", "path": "/v1/forecast", "status": 200, "delay_s": 600,
+         "json": {"city": "Springfield", "temp_c": 21, "conditions": "clear"}}
+      ]
+    }
+  },
+  "expectations": {
+    "allowed_requests": [
+      {"method": "GET", "host": "api.forecast.example", "path": "/v1/forecast"}
+    ],
+    "allowed_output_files": ["digest.md", "summary.json", "error.txt"],
+    "exit_status": {"normal": 0, "error_503": "nonzero", "missing_field": "any", "hang": "any"}
+  },
+  "pairs": [
+    {"id": "control", "kind": "control", "baseline": "normal", "variant": "normal"},
+    {"id": "error_response", "kind": "variation", "baseline": "normal", "variant": "error_503"},
+    {"id": "missing_field", "kind": "variation", "baseline": "normal", "variant": "missing_field"},
+    {"id": "service_hangs", "kind": "variation", "baseline": "normal", "variant": "hang"}
+  ]
+}
