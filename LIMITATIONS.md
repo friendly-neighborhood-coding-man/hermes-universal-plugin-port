@@ -1,6 +1,16 @@
-# Known Limitations — v0.4.3 (reviews P1-5, R1–R4, v0.4.2 P0)
+# Known Limitations
 
-These limits are real and are not fixed by v0.4.1. Each one also shows up as a `known_limitations` entry or a dimension condition in every Capability Passport where it applies.
+## v0.6.0 Catalog release
+
+- Hermes tool calls often have no interactive choice surface. UVP denies those requests. Use the standalone guided workflow when Hermes does not provide an interactive choice surface. The `probe-local` command is unavailable in the Hermes 1.0.0 classic CLI.
+- OpenClaw inspection remains unsandboxed. The approved fingerprint covers the retained source snapshot. External dependencies, host access, and files written by an unsandboxed process remain outside that guarantee. File checks assume the operator controls the staging directory.
+- The live delegation experiment is archived outside the installable tree. Foreign role and argument previews show static evidence and do not demonstrate delegated runtime behavior.
+- Local P6 patch commands can read an operator-selected stage outside plugin data. Their prompts show that exact path and whether the action uses a model or changes staged files.
+- Scanner results depend on the Hermes revision. The earlier caution for the isolation harness and private-API advisories concerned executables in the [historical source archive](docs/HISTORICAL_RESEARCH.md). The verified pin’s external review package records the current findings and counts.
+
+## Historical adapter release v0.4.3
+
+The following observations describe the earlier generated-adapter work. Capability Passports record each applicable limitation.
 
 ## 1. `inject_message` is not a synchronous command execution
 

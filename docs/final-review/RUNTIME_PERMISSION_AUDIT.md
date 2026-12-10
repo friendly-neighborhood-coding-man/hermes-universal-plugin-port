@@ -31,7 +31,7 @@ Nothing was written to production, credential paths or unrelated directories.
 `tools/file_tools._write_precheck_error` runs these guards in order, for every `write_file` and `patch`:
 
 1. **`_check_sensitive_path` → `agent.file_safety`:** a hard deny for:
-   - OS credential stores (`~/.ssh/*` except `config`, `~/.aws`, `~/.kube`, `/etc/sudoers*`, `.netrc`).
+   - OS credential stores (`~/.ssh/*` except `config`, `~/.aws`, `~/.kube`, `.netrc`) and the system sudoers file and matching paths.
    - Hermes secret stores and protected subpaths: `state.db`, `sessions/`, `mcp-tokens/`, `pairing/`, `vault/`, `browser-profile/`, `webapp/`.
    - The runtime's own interpreter/venv.
    - NT/device-namespace paths.
@@ -43,7 +43,7 @@ There is **no working-directory confinement**: `--in DIR` sets the cwd and nothi
 
 ## 3. Probe (non-destructive, scratch directory only)
 
-The probe used the runtime venv's Python, `HERMES_HOME` set to the disposable home, and the real `tools.file_tools.write_file_tool` with an `inside` and an `outside` sibling directory under the session scratch dir. Script: `docs/evidence/p6-final-review/permtest/probe_write.py`.
+The probe used the runtime venv's Python, `HERMES_HOME` set to the disposable home, and the real `tools.file_tools.write_file_tool` with an `inside` and an `outside` sibling directory under the session scratch dir. Archived probe source: `docs/evidence/p6-final-review/permtest/probe_write.py` in the [historical source archive](../HISTORICAL_RESEARCH.md).
 
 | Case | `HERMES_WRITE_SAFE_ROOT` unset | set to `inside` |
 |---|---|---|

@@ -1,7 +1,7 @@
 """Hermes UVP slash command and preview-only uvp_route tool.
 
 Only an explicit CLI slash command --arxiv-execute can attempt bounded
-network access, under extra environment, digest and Hermes choice gates.
+network access, under extra profile configuration, digest and Hermes choice gates.
 The model-visible uvp_route remains advisory and cannot execute skills.
 """
 from __future__ import annotations
@@ -53,7 +53,7 @@ def register_router(ctx) -> None:
     # Candidate catalog lookup is deliberately user-triggered, never implicit.
     # It uses the host's official skills_list tool, not imported SKILL.md content.
     def command(raw: str = "", *, platform: str | None = None,
-                source=None, session_id: str = "", session_key: str = "") -> str:
+                session_id: str = "", session_key: str = "", **_kwargs) -> str:
         if raw == "--p6-preflight":
             from .uvp_discovery import parse_skills_list
             from .uvp_p6_defaults import DOMAINS, PLUGIN
@@ -90,9 +90,8 @@ def register_router(ctx) -> None:
         if isinstance(raw, str) and raw.startswith("--p6-adapt "):
             from .uvp_p6_defaults import _check_local
             from .uvp_p6_patch import propose
-            from .port_core import PortError
-            if not _check_local(ctx, source=source, platform=platform,
-                                session_id=session_id, session_key=session_key):
+            from .port_core import PortError, local_source_path
+            if not _check_local(ctx):
                 return "UVP P6 PATCH BLOCKED: local operator session required"
             if not raw.endswith(" --approve-model-call"):
                 return "Usage: /uvp --p6-adapt <skill> <staged-path> --approve-model-call"
@@ -100,7 +99,19 @@ def register_router(ctx) -> None:
             if len(command_args) != 3:
                 return "Usage: /uvp --p6-adapt <skill> <staged-path> --approve-model-call"
             try:
-                result = propose(ctx, command_args[2], command_args[1])
+                path = str(local_source_path(command_args[2]))
+                consent = ctx.ask_choice(
+                    "Review the staged skill " + json.dumps(command_args[1]) + " at " + json.dumps(path) +
+                    " using one Hermes model call? This sends skill text to the configured provider.",
+                    [{"value": "adapt", "label": "Request one model review"},
+                     {"value": "deny", "label": "Do not send skill text"}],
+                )
+            except Exception:
+                consent = None
+            if consent != "adapt":
+                return "UVP P6 PATCH BLOCKED: fresh approval absent"
+            try:
+                result = propose(ctx, path, command_args[1])
             except (PortError, OSError, ValueError):
                 return "UVP P6 PATCH BLOCKED: invalid stage, review state or source"
             return "UVP P6 AI patch (CANDIDATE ONLY):\n" + json.dumps(
@@ -108,9 +119,8 @@ def register_router(ctx) -> None:
         if isinstance(raw, str) and raw.startswith("--p6-apply "):
             from .uvp_p6_defaults import _check_local
             from .uvp_p6_patch import apply_reviewed
-            from .port_core import PortError
-            if not _check_local(ctx, source=source, platform=platform,
-                                session_id=session_id, session_key=session_key):
+            from .port_core import PortError, local_source_path
+            if not _check_local(ctx):
                 return "UVP P6 APPLY BLOCKED: local operator session required"
             if not raw.endswith(" --approve-reviewed"):
                 return "Usage: /uvp --p6-apply <skill> <candidate-sha256> <staged-path> --approve-reviewed"
@@ -118,9 +128,10 @@ def register_router(ctx) -> None:
             if len(values) != 4 or len(values[2]) != 64:
                 return "Usage: /uvp --p6-apply <skill> <candidate-sha256> <staged-path> --approve-reviewed"
             try:
+                path = str(local_source_path(values[3]))
                 consent = ctx.ask_choice(
                     "Apply the separately reviewed P6 candidate " + values[1] +
-                    " with SHA256 " + values[2] + " to the STAGED skill only? "
+                    " with SHA256 " + values[2] + " to the staged skill at " + json.dumps(path) + "? "
                     "No Hermes installation or execution will occur.",
                     [{"value": "apply", "label": "Apply reviewed candidate to stage"},
                      {"value": "deny", "label": "Do not apply"}],
@@ -130,7 +141,7 @@ def register_router(ctx) -> None:
             if consent != "apply":
                 return "UVP P6 APPLY BLOCKED: fresh approval absent"
             try:
-                result = apply_reviewed(values[3], values[1], values[2], approved=True)
+                result = apply_reviewed(path, values[1], values[2], approved=True)
             except (PortError, OSError, ValueError):
                 return "UVP P6 APPLY BLOCKED: candidate/sha/source mismatch"
             return "UVP P6 staged patch (NOT INSTALLED):\n" + json.dumps(
@@ -139,10 +150,7 @@ def register_router(ctx) -> None:
             from .uvp_p6_defaults import propose_domain_defaults, undo_last_defaults
             fn = (propose_domain_defaults if raw == "--p6-defaults"
                   else undo_last_defaults)
-            result = fn(
-                ctx, source=source, platform=platform,
-                session_id=session_id, session_key=session_key,
-            )
+            result = fn(ctx)
             return "UVP P6 domain preferences (NO SKILL EXECUTION):\n" + json.dumps(
                 result, ensure_ascii=False, indent=2)
         if isinstance(raw, str) and raw.startswith("--candidates "):
@@ -162,8 +170,7 @@ def register_router(ctx) -> None:
             return "UVP arXiv request preview (APPROVAL REQUIRED; NOT EXECUTED):\n" + json.dumps(
                 report, ensure_ascii=False, indent=2)
         if raw == "--surface":
-            from .uvp_arxiv_p5 import ALLOWED_SURFACES, ENV_ENABLE, validate_host_local_context
-            import os
+            from .uvp_arxiv_p5 import ALLOWED_SURFACES, is_enabled
             # Slash command dispatch supplies platform=source.platform.value.
             # For local gateway sessions that can be the generic "local",
             # *not* the concrete "tui" or "cli" expected by session_surface.
@@ -187,22 +194,16 @@ def register_router(ctx) -> None:
             host_platform = platform if platform in {
                 "local", "telegram", "discord", "slack", "api_server",
             } else "unavailable_or_other"
-            host_verified, host_reason = validate_host_local_context(
-                source=source, platform=platform,
-                session_id=session_id, session_key=session_key,
-            )
-            local = surface in ALLOWED_SURFACES or (surface == "local" and host_verified)
+            local = surface_label in ALLOWED_SURFACES
             return "UVP session diagnostic (NOT EXECUTED):\n" + json.dumps({
-                "schema": "universal-port.session-diagnostic/3",
+                "schema": "universal-port.session-diagnostic/4",
                 "session_surface": surface_label,
                 "session_surface_lookup": lookup,
                 "host_dispatch_platform": host_platform,
-                "host_local_source_verified": host_verified,
-                "host_context_status": host_reason,
                 "session_id_present": bool(isinstance(session_id, str) and session_id.strip()),
                 "session_key_present": bool(isinstance(session_key, str) and session_key.strip()),
                 "local_surface_permitted": local,
-                "live_execution_opt_in": local and os.environ.get(ENV_ENABLE) == "1",
+                "live_execution_opt_in": local and is_enabled(ctx),
                 "execution_performed": False,
             }, ensure_ascii=False, indent=2)
         if isinstance(raw, str) and raw.startswith("--arxiv-execute"):
@@ -210,11 +211,7 @@ def register_router(ctx) -> None:
             parts = raw.split()
             if len(parts) != 3 or parts[0] != "--arxiv-execute":
                 return "Usage: /uvp --arxiv-execute <versioned-id> <exact-plan-sha256> (CLI approval required)"
-            report = run_with_choice(
-                ctx, parts[1], parts[2],
-                source=source, platform=platform,
-                session_id=session_id, session_key=session_key,
-            )
+            report = run_with_choice(ctx, parts[1], parts[2])
             return "UVP Hermes arXiv bounded execution gate:\n" + json.dumps(
                 report, ensure_ascii=False, indent=2)
         return slash_handler(raw)

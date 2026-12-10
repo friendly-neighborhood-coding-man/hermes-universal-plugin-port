@@ -10,6 +10,11 @@ import json
 import re
 from pathlib import Path
 
+if __package__:
+    from .port_core import checked_path, enumerate_files, safe_child
+else:
+    from port_core import checked_path, enumerate_files, safe_child
+
 CAPABILITY_MAP_VERSION = '2026-11-07-v1'
 OFFICIAL_SOURCES = {
     'plugins': 'https://hermes-agent.nousresearch.com/docs/developer-guide/plugins',
@@ -98,9 +103,8 @@ def host_profile() -> dict:
 
 
 def _source_command(source_root: Path, relative_path: str) -> str:
-    path = (source_root / relative_path.replace('\\', '/')).resolve(strict=True)
-    root = source_root.resolve(strict=True)
-    if not path.is_relative_to(root) or path.is_symlink() or not path.is_file():
+    path = safe_child(source_root, relative_path)
+    if not path.is_file():
         raise ValueError('Unsafe source command path')
     return path.read_text(encoding='utf-8')
 
@@ -228,24 +232,21 @@ def compile_skill_invocations(package: Path, plan: dict, source_root: Path) -> d
 def preserve_agent_references(package: Path, source_root: Path) -> list[dict]:
     """Copy foreign agent markdown as non-executable evidence, not registered agents.
 
-    The original role can be reviewed or later passed as delegate_task context,
-    but a reference file alone is NOT a working Claude-style subagent_type.
+    The original role remains inert and can be reviewed as source evidence.
     """
     root = source_root / 'agents'
-    if not root.exists():
+    if checked_path(root) is None:
         return []
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError('Unsafe foreign agents directory')
     dest = package / 'references' / 'foreign-agent-source'
     copied = []
-    for file in sorted(root.rglob('*.md')):
-        if file.is_symlink() or not file.is_file():
-            raise ValueError('Foreign agent source must be a regular file')
+    for file in sorted(enumerate_files(root)):
+        if file.suffix != '.md':
+            continue
         raw = file.read_bytes()
         if len(raw) > 120_000:
             raise ValueError('Oversized foreign agent definition')
         rel = file.relative_to(root)
-        target = dest / rel
+        target = safe_child(package, (dest / rel).relative_to(package).as_posix())
         if target.exists() and target.read_bytes() != raw:
             raise ValueError('Foreign agent reference changed since staging')
         target.parent.mkdir(parents=True, exist_ok=True)

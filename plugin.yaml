@@ -1,9 +1,18 @@
 name: universal-plugin-port
-version: 0.7.0
+version: 0.8.0
 requires_hermes: ">=0.22.7"
-description: Experimental UVP v0.7.0. Adds the Migration Doctor and approved deterministic repair for Skills imported by the official Hermes agent-importers (uvp_repair.py doctor/plan/candidate/apply/verify/rollback), and keeps the v0.6.0 guided Inspect/Adapt/Approve/Install/Verify/Undo flow. Disposable Hermes homes only. No automatic foreign execution, no model calls.
+description: >-
+  Inspect and stage foreign packages with fresh operator approval and profile-scoped storage.
+  Local Hermes CLI or TUI approval gates URL conversion, OpenClaw inspection and installation.
+  OpenClaw JavaScript inspection is unsandboxed. Foreign role previews are offline and live
+  delegation is excluded. Optional arXiv access is off by default and scoped to the active profile.
 provides_tools:
   - port_probe
   - port_fetch
   - port_stage
   - uvp_route
+config_schema:
+  arxiv_enabled:
+    type: boolean
+    default: false
+    description: Permit the local arXiv lookup command to ask for fresh approval for one request.

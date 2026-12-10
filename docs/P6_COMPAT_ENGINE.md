@@ -15,7 +15,7 @@ The order for each staged Skill is:
 | `compat_rules.json` | Versioned registry (`2026-11-11.1`). Each rule declares its source/target host, capability and version, I/O contract, preconditions, permissions, side effects, graph (for compositions), delta kind, validation case IDs, three verification axes and provenance. |
 | `compat_engine.py` | Registry validator, construct scanner, matcher, executor, residual extraction, post-proposal checks, rejected-candidate gate, approval-gated AI fallback and report writer. It reuses `claude_command.py` (frontmatter, placeholder scanning, inline-shell patterns) and `port_core.PortError`. |
 | `compat_cli.py` | `map` (read-only on the stage; writes into a new directory) and `check-candidates`. |
-| `scripts/probe_hermes_target.py` | Offline behavioral probe of the local Hermes source. It writes `semantics/hermes_target_probe.json`, the target-side evidence. |
+| Archived `scripts/probe_hermes_target.py` | Offline behavioral probe of the local Hermes source. It writes `semantics/hermes_target_probe.json`, the target-side evidence. |
 | `p6_candidate_ledger.json` | Operator-recorded rejected candidates. It records the `write-spec` candidate `676ead16…51a8`. |
 | `uvp_p6_patch.apply_reviewed` | Now also requires `candidate_gate` to pass: the ledger check plus independent checks. |
 
@@ -114,7 +114,7 @@ Full Windows regression on the final code: **360 tests OK, 3 skipped**. That is 
 ## Known limitations
 
 - **Runtime:** no Hermes session has loaded any ported Skill. The three-Skill E2E is still not established.
-- **Target identity:** the target is a source checkout. Before installing, rerun `scripts/probe_hermes_target.py` against the Hermes that will actually be used, then update the registry hashes. With a different version the engine gives HOLD.
+- **Target identity:** the historical target was a pinned source checkout. Its [archived target probe](HISTORICAL_RESEARCH.md) generated the evidence bound to the registry hashes. A different target version gives HOLD. The Catalog package’s own compatibility is verified separately through Hermes validation and Plugin Doctor.
 - **Semantics:** R-C001 verifies only that the user text is delivered. Its *placement* differs: inline on Claude, appended on Hermes. Model-level equivalence is not claimed for any rule.
 - **Catalog:** resolution reads the generated `__init__.py` statically, not the live Hermes catalog.
 - **Mapped files:** they are review candidates outside the stage. Applying them to the stage, or packaging a root `CONNECTORS.md`, needs a separate operator decision.

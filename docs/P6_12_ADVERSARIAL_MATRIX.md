@@ -39,4 +39,4 @@
 - **A20 / A22:** Safebox applies only to sessions in which an imported Skill was activated through `skill_view`. A delegated child is a new session and was not exercised live.
 - **Fail-closed behavior:** Hermes catches `pre_tool_call` exceptions and proceeds (fail-open). UVP's callbacks catch their own errors and return a block. A18 shows an invalid grant blocking activation.
 
-Evidence: `docs/evidence/p6-12/adversarial-matrix-001.json`, `safebox-audit-001.jsonl` (13 denial records). Driver: `scripts/p612_adversarial.py`.
+Evidence: `docs/evidence/p6-12/adversarial-matrix-001.json`, `safebox-audit-001.jsonl` (13 denial records). Archived driver: `tests/experimental/p612_adversarial.py` in the [historical source archive](HISTORICAL_RESEARCH.md).

@@ -19,7 +19,9 @@ import uuid
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
-from .port_core import PortError, analyze, fetch_github, stage
+from .port_core import (PortError, analyze, checked_local_path, checked_path, enumerate_files,
+                        fetch_github, local_source_path, openclaw_entry, parse_github_url, stage)
+from .uvp_storage import StorageError, plugin_subdir, profile_directory
 from .adaptive_chunks import (PATCH_SCHEMA, choose_limit, split_markdown, validate_edits, read_progress, digest)
 from .host_capabilities import MODEL_GUIDANCE, audit as audit_host_semantics, compile_skill_invocations, preserve_agent_references, host_profile
 from .equivalence_router import load_registry, classify as classify_cost_route, direct_rewrite
@@ -30,7 +32,7 @@ PORT_COMMAND = 'universal-port'
 MAX_ADAPTATION_CALLS_PER_RUN = 20  # fresh or resumed attempt; review uses one additional call
 MODEL_CALL_TIMEOUT = 55
 _ACTIVE_LOCK = threading.Lock()
-_ACTIVE_JOBS = {}  # run_id -> threading.Event; local to the gateway process
+_ACTIVE_JOBS: dict[tuple[Path, str], threading.Event] = {}
 
 
 class PortCancelled(Exception):
@@ -75,11 +77,53 @@ def _work_root() -> Path:
     # Official Hermes durable-state surface. Import lazily so the plugin still
     # passes static tests outside a Hermes installation.
     try:
-        from plugins.plugin_storage import plugin_data_dir
-        return Path(plugin_data_dir('universal-plugin-port')) / 'runs'
+        return plugin_subdir('runs')
     except ImportError:
-        home = Path(os.environ.get('HERMES_HOME', str(Path.home() / '.hermes')))
-        return home / 'plugin-data' / 'universal-plugin-port' / 'runs'
+        from hermes_constants import get_hermes_home
+        return plugin_subdir('runs', standalone_home=get_hermes_home())
+
+
+def _run_root(work_root=None) -> Path:
+    return checked_local_path(Path(work_root) if work_root is not None else _work_root())
+
+
+def _job_active(base: Path, run_id: str) -> bool:
+    with _ACTIVE_LOCK:
+        return (base, run_id) in _ACTIVE_JOBS
+
+
+def _require_local(ctx):
+    from .uvp_p6_defaults import _check_local
+
+    if not _check_local(ctx):
+        raise PortError('A local Hermes CLI or TUI operator session is required')
+
+
+def _require_local_host(host):
+    """Local check from the calling-session context Hermes hands a handler that declares it
+    (``hermes_cli.plugin_command_dispatch.invoke_plugin_command``; developer guide, plugins,
+    "Calling-session context"). Hermes 1.0.0's classic CLI runs a plugin command on its shared gateway,
+    where it arrives as ``platform="local"`` with the gateway's ``SessionSource`` of platform ``local``
+    (the gateway authorizes that local session before it dispatches). The in-process CLI and the TUI
+    pass ``platform="cli"``/``"tui"`` with no source. A messaging chat arrives with its own platform.
+    Anything else, a missing context included, is refused. Never read from the command text."""
+    from .uvp_arxiv_p5 import ALLOWED_SURFACES
+
+    platform = host.get('platform') if isinstance(host, dict) else None
+    source = host.get('source') if isinstance(host, dict) else None
+    source_platform = getattr(getattr(source, 'platform', None), 'value', None)
+    if platform in ALLOWED_SURFACES and source is None:
+        return
+    if platform == 'local' and source_platform == 'local':
+        return
+    raise PortError('A local Hermes CLI or TUI operator session is required')
+
+
+def _run_path(parent: Path, value: str) -> Path:
+    path = local_source_path(value)
+    if not path.is_relative_to(parent) or path == parent:
+        raise PortError('Path is outside this profile run')
+    return checked_local_path(path)
 
 
 def _save_json(path: Path, data: dict) -> None:
@@ -465,7 +509,7 @@ def _check_hermes(package: Path) -> dict:
     return results
 
 
-def _install_local_portable(package: Path, name: str) -> dict:
+def _install_local_portable(package: Path, name: str, *, expected_sha256=None) -> dict:
     """Install a verified portable package in the active Hermes profile.
 
     No shell dispatch, no hooks/code execution, no overwrite. Discovery takes
@@ -474,23 +518,27 @@ def _install_local_portable(package: Path, name: str) -> dict:
     if not (package / 'plugin.json').is_file() or (package / 'plugin.yaml').exists():
         return {'status': 'INSTALL_REVIEW_REQUIRED',
                 'reason': 'Automatic local installation is restricted to portable-only packages'}
-    if any(path.is_symlink() for path in package.rglob('*')):
-        return {'status':'INSTALL_BLOCKED', 'reason':'Symlinks not accepted in generated package'}
-    home = Path(os.environ.get('HERMES_HOME', str(Path.home() / '.hermes')))
-    plugin_root = home / 'plugins'
+    from hermes_constants import get_hermes_home
+
+    plugin_root = profile_directory(get_hermes_home(), 'plugins')
     plugin_root.mkdir(parents=True, exist_ok=True)
     slug = 'ported-' + _slug(name)
     destination = plugin_root / slug
-    if destination.exists() or destination.is_symlink():
+    if checked_path(destination) is not None:
         return {'status':'INSTALL_BLOCKED', 'reason':'Destination already exists; no overwrite',
                 'destination':str(destination)}
     temp = plugin_root / ('.'+slug+'.'+uuid.uuid4().hex[:8]+'.installing')
     try:
+        digest = _package_sha256(package)
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise PortError('Staged package changed after validation')
         shutil.copytree(package, temp)
-        if destination.exists() or destination.is_symlink():
+        if _package_sha256(temp) != digest:
+            raise PortError('Installation snapshot changed during copying')
+        if checked_path(destination) is not None:
             raise FileExistsError('Concurrent destination appeared')
         os.replace(temp, destination)
-    except (OSError, shutil.Error) as exc:
+    except (OSError, shutil.Error, PortError) as exc:
         if temp.exists(): shutil.rmtree(temp, ignore_errors=True)
         return {'status':'INSTALL_FAILED','reason':type(exc).__name__}
     return {'status':'INSTALLED_RESTART_REQUIRED', 'destination':str(destination),
@@ -525,7 +573,7 @@ def run_url(ctx, url: str, *, work_root: Path | None = None, do_install: bool = 
     url = url.strip()
     if not re.fullmatch(r'https://(?:www\.)?github\.com/[^\s]+', url):
         raise PortError('Use exactly one HTTPS github.com repository or /tree/branch/subdirectory URL')
-    home = Path(work_root) if work_root is not None else _work_root()
+    home = _run_root(work_root)
     run_id = run_id or uuid.uuid4().hex[:12]
     if not re.fullmatch(r'[0-9a-f]{12}', run_id):
         raise PortError('Invalid run ID')
@@ -554,7 +602,8 @@ def run_url(ctx, url: str, *, work_root: Path | None = None, do_install: bool = 
             report['fetch'] = fetched
         _check_cancel(cancel_event)
         _checkpoint(run_dir, report, 'analyze')
-        plan = analyze(fetched['source_path'])
+        source = _run_path(run_dir / 'sources', fetched['source_path'])
+        plan = analyze(str(source))
         if resume and report.get('analysis', {}).get('fingerprint_sha256') != plan.get('fingerprint_sha256'):
             raise PortError('Source fingerprint changed; cannot resume safely')
         report['analysis'] = plan
@@ -563,7 +612,8 @@ def run_url(ctx, url: str, *, work_root: Path | None = None, do_install: bool = 
             return report
         if plan['profile'] == 'openclaw':
             report.update(status='FOREIGN_RUNTIME_APPROVAL_REQUIRED',
-                          reason='OpenClaw inspection executes third-party JS; requires separate execution consent and sandbox. No code run.')
+                          reason=f'To review and approve unsandboxed OpenClaw inspection, use '
+                                 f'/universal-port inspect-openclaw {run_id}. No code run.')
             return report
         # Portable source can be staged safely; allow_partial lets us *show*
         # a partial candidate, not silently install it.
@@ -571,9 +621,10 @@ def run_url(ctx, url: str, *, work_root: Path | None = None, do_install: bool = 
         _checkpoint(run_dir, report, 'stage')
         staged = report.get('stage') if resume else None
         if not staged:
-            staged = stage(fetched['source_path'],str(run_dir/'staged'),approved=True,allow_partial=True)
+            staged = stage(str(source), str(run_dir/'staged'), approved=True, allow_partial=True,
+                           expected_source_sha256=plan['fingerprint_sha256'])
             report['stage'] = staged
-        pkg = Path(staged['staged_path'])
+        pkg = _run_path(run_dir / 'staged', staged['staged_path'])
         if not pkg.is_dir() or not (pkg/'PORTING_REPORT.json').is_file():
             raise PortError('Staged package missing; cannot resume safely')
         _check_cancel(cancel_event)
@@ -697,14 +748,7 @@ def run_url(ctx, url: str, *, work_root: Path | None = None, do_install: bool = 
 def _package_sha256(package: Path) -> str:
     """Hash every staged file to detect modifications since last validation."""
     h = hashlib.sha256()
-    if not package.is_dir() or package.is_symlink():
-        raise PortError('Staged package unavailable')
-    files = sorted(package.rglob('*'))
-    if any(f.is_symlink() for f in files):
-        raise PortError('Symlink inside staged package')
-    for f in files:
-        if not f.is_file():
-            continue
+    for f in sorted(enumerate_files(checked_local_path(package), filtered=False, bounded=False)):
         h.update(f.relative_to(package).as_posix().encode('utf-8'))
         h.update(b'\x00')
         h.update(hashlib.sha256(f.read_bytes()).digest())
@@ -713,7 +757,8 @@ def _package_sha256(package: Path) -> str:
 
 def install_validated(run_id: str, *, work_root=None) -> dict:
     """Explicitly install only a sealed, fully validated portable package."""
-    report = _read_run(run_id, work_root=work_root)
+    base = _run_root(work_root)
+    report = _read_run(run_id, work_root=base)
     if report.get('status') != 'VALIDATED_NOT_INSTALLED' or not report.get('validation',{}).get('ok'):
         raise PortError('Only a fully validated, non-partial run can be installed')
     compatibility = report.get('compatibility_audit') or {}
@@ -722,16 +767,14 @@ def install_validated(run_id: str, *, work_root=None) -> dict:
         raise PortError('Capability-loss inventory blocks installation; runtime equivalence unverified')
     if not compatibility or compatibility.get('blocks_full_compatibility') is not False:
         raise PortError('Host semantic audit missing or contains unverified runtime gaps; installation blocked')
-    with _ACTIVE_LOCK:
-        if run_id in _ACTIVE_JOBS:
-            raise PortError('Run is still active')
-    run_dir = Path(report['run_dir']).resolve()
-    package = Path(report['stage']['staged_path']).resolve()
-    if run_dir / 'staged' not in package.parents:
-        raise PortError('Staged package must be inside this run')
+    if _job_active(base, run_id):
+        raise PortError('Run is still active')
+    run_dir = base / run_id
+    package = _run_path(run_dir / 'staged', report['stage']['staged_path'])
     if not report.get('staged_sha256') or _package_sha256(package) != report['staged_sha256']:
         raise PortError('Staged package changed after validation; installation blocked')
-    install = _install_local_portable(package,report['analysis'].get('name',package.name))
+    install = _install_local_portable(package, report['analysis'].get('name', package.name),
+                                      expected_sha256=report['staged_sha256'])
     report['install'] = install
     report['status'] = install['status']
     report['installed'] = report['status'] == 'INSTALLED_RESTART_REQUIRED'
@@ -741,22 +784,15 @@ def install_validated(run_id: str, *, work_root=None) -> dict:
 
 def audit_existing_run(run_id: str, *, work_root=None) -> dict:
     """Re-audit an existing staged run using verified host facts, with no LLM/network."""
-    report = _read_run(run_id, work_root=work_root)
-    with _ACTIVE_LOCK:
-        if run_id in _ACTIVE_JOBS:
-            raise PortError('Active run cannot be audited until its current attempt finishes')
+    base = _run_root(work_root)
+    report = _read_run(run_id, work_root=base)
+    if _job_active(base, run_id):
+        raise PortError('Active run cannot be audited until its current attempt finishes')
     if not report.get('stage') or not report.get('analysis') or not report.get('fetch'):
         raise PortError('Run has no complete source/stage to audit')
-    source = Path(report['fetch']['source_path'])
-    package = Path(report['stage']['staged_path'])
-    run_dir = Path(report['run_dir']).resolve()
-    expected_dir = (Path(work_root) if work_root is not None else _work_root()) / run_id
-    if run_dir != expected_dir.resolve():
-        raise PortError('Run directory does not match checkpoint location')
-    if run_dir / 'staged' not in package.resolve().parents:
-        raise PortError('Staged package is outside this run')
-    if run_dir / 'sources' not in source.resolve().parents:
-        raise PortError('Source is outside this run')
+    run_dir = base / run_id
+    source = _run_path(run_dir / 'sources', report['fetch']['source_path'])
+    package = _run_path(run_dir / 'staged', report['stage']['staged_path'])
     plan = analyze(str(source))
     if plan.get('fingerprint_sha256') != report['analysis'].get('fingerprint_sha256'):
         raise PortError('Source fingerprint differs from original run; audit refused')
@@ -837,9 +873,9 @@ def compare_existing_runs(old_run_id: str, new_run_id: str, *, work_root=None) -
     """Compare two separately pinned runs; never declare runtime equivalence."""
     if old_run_id == new_run_id:
         raise PortError('Compare two distinct run IDs')
-    with _ACTIVE_LOCK:
-        if old_run_id in _ACTIVE_JOBS or new_run_id in _ACTIVE_JOBS:
-            raise PortError('Cannot compare a run that is still active')
+    base = _run_root(work_root)
+    if _job_active(base, old_run_id) or _job_active(base, new_run_id):
+        raise PortError('Cannot compare a run that is still active')
     # Re-audit both source fingerprints, then re-create metadata deterministically.
     route_existing_run(old_run_id, work_root=work_root)
     route_existing_run(new_run_id, work_root=work_root)
@@ -853,25 +889,58 @@ MAX_EVIDENCE_FILES = 64
 MAX_EVIDENCE_BYTES = 64_000
 
 
-def _checked_run_paths(run_id: str, *, work_root=None):
-    """Shared identity/location/fingerprint guards for v0.4.0 offline commands."""
-    report = _read_run(run_id, work_root=work_root)
-    with _ACTIVE_LOCK:
-        if run_id in _ACTIVE_JOBS:
-            raise PortError('Run is still active')
-    if not report.get('stage') or not report.get('analysis') or not report.get('fetch'):
-        raise PortError('Run has no complete source/stage')
-    run_dir = Path(report['run_dir']).resolve()
-    expected = ((Path(work_root) if work_root is not None else _work_root()) / run_id).resolve()
-    if run_dir != expected:
-        raise PortError('Run directory does not match checkpoint location')
-    source = Path(report['fetch']['source_path'])
-    if source.is_symlink() or run_dir / 'sources' not in source.resolve().parents:
-        raise PortError('Source is outside this run')
+def _checked_run_source(run_id: str, *, work_root=None):
+    """Check the run identity, source location and recorded fingerprint."""
+    base = _run_root(work_root)
+    report = _read_run(run_id, work_root=base)
+    if _job_active(base, run_id):
+        raise PortError('Run is still active')
+    if not report.get('analysis') or not report.get('fetch'):
+        raise PortError('Run has no complete source')
+    run_dir = base / run_id
+    source = _run_path(run_dir / 'sources', report['fetch']['source_path'])
     plan = analyze(str(source))
     if plan.get('fingerprint_sha256') != report['analysis'].get('fingerprint_sha256'):
         raise PortError('Source fingerprint differs from original run; refused')
     return report, run_dir, source, plan
+
+
+def _checked_run_paths(run_id: str, *, work_root=None):
+    result = _checked_run_source(run_id, work_root=work_root)
+    if not result[0].get('stage'):
+        raise PortError('Run has no complete stage')
+    return result
+
+
+def _inspect_openclaw(ctx, run_id: str) -> dict:
+    _require_local(ctx)
+    report, run_dir, source, plan = _checked_run_source(run_id)
+    if report['status'] != 'FOREIGN_RUNTIME_APPROVAL_REQUIRED' or plan['profile'] != 'openclaw':
+        raise PortError('This run is not awaiting OpenClaw inspection')
+    owner, repo, _, _ = parse_github_url(report['url'])
+    commit = report['fetch']['commit_sha']
+    entry = openclaw_entry(source)
+    if not re.fullmatch(r'[0-9a-fA-F]{40}', commit) or entry is None:
+        raise PortError('Missing pinned commit or OpenClaw entry file')
+    entry_name = json.dumps(entry.relative_to(source).as_posix())
+    try:
+        choice = ctx.ask_choice(
+            f'Run unsandboxed third-party JavaScript from {owner}/{repo} at {commit}? '
+            f'Entry file: {entry_name}. Source SHA-256: {plan["fingerprint_sha256"]}. '
+            'This stages an adapter and does not install it.',
+            [{'value': 'deny', 'label': 'Do not run JavaScript'},
+             {'value': 'approve', 'label': 'Run JavaScript and stage adapter'}],
+        )
+    except Exception:
+        choice = None
+    if choice != 'approve':
+        raise PortError('OpenClaw inspection requires fresh interactive approval')
+    current_report, current_run_dir, current_source, current_plan = _checked_run_source(run_id)
+    if (report, run_dir, source, plan) != (current_report, current_run_dir, current_source, current_plan):
+        raise PortError('OpenClaw run changed while awaiting approval')
+    output = checked_local_path(run_dir / 'staged')
+    return stage(str(source), str(output), approved=True, run_foreign_code=True,
+                 expected_source_sha256=plan['fingerprint_sha256'])
 
 
 def _load_runtime_evidence(run_dir: Path) -> list[dict]:
@@ -954,22 +1023,26 @@ def reconcile_runs(old_run_id: str, new_run_id: str, *, work_root=None, installe
 def _read_run(run_id: str, *, work_root=None) -> dict:
     if not re.fullmatch(r'[0-9a-f]{12}', run_id):
         raise PortError('Run ID must be exactly 12 lowercase hexadecimal characters')
-    base = Path(work_root) if work_root is not None else _work_root()
+    base = _run_root(work_root)
     root = base / run_id
     target = root / 'RUN_REPORT.json'
-    if root.is_symlink() or target.is_symlink() or not target.is_file():
+    if checked_path(root) is None:
+        raise PortError('Run report not found')
+    entry = checked_path(target)
+    if entry is None or entry.st_nlink != 1 or not target.is_file():
         raise PortError('Run report not found')
     report = json.loads(target.read_text(encoding='utf-8'))
     if report.get('run_id') != run_id:
         raise PortError('Run report identity mismatch')
+    if Path(report.get('run_dir', '')) != root:
+        raise PortError('Run directory does not match checkpoint location')
     return report
 
 
-def _public_status(report: dict) -> dict:
+def _public_status(report: dict, *, work_root=None) -> dict:
     """Don't flood the TUI with untrusted repo contents or model output."""
     run_id = report['run_id']
-    with _ACTIVE_LOCK:
-        live = run_id in _ACTIVE_JOBS
+    live = _job_active(_run_root(work_root), run_id)
     stage = report.get('stage') or {}
     return {'run_id': run_id, 'status': report.get('status'),
             'phase': report.get('phase'), 'current_command': report.get('current_command'),
@@ -980,26 +1053,48 @@ def _public_status(report: dict) -> dict:
 
 
 def _launch(ctx, url: str, *, run_id=None, resume=False, work_root=None) -> str:
-    base = Path(work_root) if work_root is not None else _work_root()
+    _require_local(ctx)
+    base = _run_root(work_root)
     if resume:
         report = _read_run(run_id, work_root=base)
         url = report['url']
     else:
         url = url.strip()
-        if not re.fullmatch(r'https://(?:www\.)?github\.com/[^\s]+', url):
-            raise PortError('Provide exactly one HTTPS GitHub repository URL')
         run_id = uuid.uuid4().hex[:12]
-    # One concurrent port operation per gateway process; no parallel quota spikes.
+    parse_github_url(url)
+    try:
+        choice = ctx.ask_choice(
+            'Authorize this UVP run to read public GitHub source and make bounded Hermes model calls '
+            'that may incur charges? URL: ' + json.dumps(url),
+            [{'value': 'deny', 'label': 'Do not start'}, {'value': 'approve', 'label': 'Start this run'}],
+        )
+    except Exception:
+        choice = None
+    if choice != 'approve':
+        raise PortError('URL launch and resume require fresh interactive approval')
+    if base != _run_root(work_root):
+        raise PortError('Active profile changed while awaiting approval')
+    try:
+        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    except ImportError:
+        profile_home = None  # Standalone test hosts can supply an explicit work root.
+    else:
+        profile_home = get_hermes_home()
+    key = (base, run_id)
+    # At most one port job per profile.
     with _ACTIVE_LOCK:
-        if _ACTIVE_JOBS:
-            active = next(iter(_ACTIVE_JOBS))
+        active = next((job_id for root, job_id in _ACTIVE_JOBS if root == base), None)
+        if active is not None:
             return f'Port job {active} is still active. Use /universal-port status {active} or cancel it before starting a new job.'
         stop = threading.Event()
-        _ACTIVE_JOBS[run_id] = stop
+        _ACTIVE_JOBS[key] = stop
     # Contextvars preserve parent session identity in the background worker.
     parent_context = contextvars.copy_context()
     def worker():
+        token = None
         try:
+            if profile_home is not None:
+                token = set_hermes_home_override(profile_home)
             run_url(ctx, url, work_root=base, run_id=run_id, cancel_event=stop, resume=resume)
         except Exception:
             # Last resort for unexpected failures before the first checkpoint.
@@ -1011,47 +1106,60 @@ def _launch(ctx, url: str, *, run_id=None, resume=False, work_root=None) -> str:
                     'reason':'Uncaught error before a terminal report', 'installed':False})
         finally:
             with _ACTIVE_LOCK:
-                _ACTIVE_JOBS.pop(run_id, None)
+                _ACTIVE_JOBS.pop(key, None)
+            if token is not None:
+                reset_hermes_home_override(token)
     try:
         job=threading.Thread(target=parent_context.run, args=(worker,),
                              name='universal-port-'+run_id, daemon=True)
         job.start()
     except Exception:
         with _ACTIVE_LOCK:
-            _ACTIVE_JOBS.pop(run_id, None)
+            _ACTIVE_JOBS.pop(key, None)
         raise
     return (f'Universal Plugin Port started: {run_id}\n'
             f'Check: /universal-port status {run_id}\n'
             f'Cancel: /universal-port cancel {run_id}\n'
-            'Only one job at a time. No automatic install; install requires an explicit confirmed command.')
+            'One job per profile. Installation requires a separate local confirmed command.')
 
 
-def command(ctx, raw_args: str) -> str:
+def command(ctx, raw_args: str, host=None) -> str:
     raw = raw_args.strip()
     if not raw or raw.lower() in {'help','--help'}:
-        return ('Usage: /universal-port https://github.com/OWNER/REPO[/tree/BRANCH/SUBDIR]\n'
+        return ('Usage: /universal-port https://github.com/OWNER/REPO[/tree/BRANCH/SUBDIR] (local; fresh approval)\n'
+                '/universal-port probe-local <absolute local path> (static; unavailable in the Hermes 1.0.0 classic CLI)\n'
                 '/universal-port status <run_id>\n'
                 '/universal-port audit <run_id> (static host capability analysis, no model calls)\n'
                 '/universal-port route <run_id> (cost tiers + trusted mapping registry, no model calls)\n'
                 '/universal-port inspect <run_id> (capability loss + understanding snapshot, offline)\n'
+                '/universal-port inspect-openclaw <run_id> (local; fresh approval for unsandboxed JavaScript)\n'
                 '/universal-port compare <old_run_id> <new_run_id> (static update diff)\n'
                 '/universal-port repair <run_id> (v0.4: native slash-command adapters + Capability Passport, offline)\n'
                 '/universal-port passport <run_id> (v0.4: Olympian Workshop view of the latest repair)\n'
                 '/universal-port reconcile <old_run_id> <new_run_id> (v0.4: UPDATE_IMPACT.json)\n'
                 '/universal-port cancel <run_id>\n'
-                '/universal-port resume <run_id> (retry only unfinished/failed adaptations)\n'
-                '/universal-port install <run_id> --confirm (only fully validated ports)\n'
+                '/universal-port resume <run_id> (local; fresh approval to retry)\n'
+                '/universal-port install <run_id> --confirm (local; fully validated portable ports)\n'
                 '/universal-port args-preview <run_id> <command> -- <arguments>\n'
                 '/universal-port bridge-evidence <run_id> (read-only evidence summary)\n'
-                '/universal-port delegate-preview <run_id> <agent> -- <task>\n'
-                '/universal-port delegate-run <run_id> <agent> --allow-inherited-tools -- <task> (risky: inherits parent tools; requires choice)' )
+                '/universal-port delegate-preview <run_id> <agent> -- <task> (offline preview)\n'
+                '/universal-port propose-fix <work> <skill> <evidence> <e2e result> (0.8.0: asks this session\'s model '
+                'for a minimal patch; validated and shown, never applied)')
     parts=raw.split()
     try:
-        if parts and parts[0] in {'args-preview','delegate-preview','delegate-run','bridge-evidence'}:
+        if raw.startswith('probe-local '):
+            _require_local(ctx)
+            source = str(local_source_path(raw[len('probe-local '):].strip()))
+            return json.dumps(analyze(source), ensure_ascii=False, indent=2)
+        if parts and parts[0] == 'delegate-run':
+            raise PortError('Experimental delegation is unavailable in this release')
+        if parts and parts[0] in {'args-preview','delegate-preview','bridge-evidence'}:
             from .runtime_bridge import handle_bridge
             return handle_bridge(ctx, raw)
         if len(parts)==2 and parts[0]=='status':
             return json.dumps(_public_status(_read_run(parts[1])),ensure_ascii=False,indent=2)
+        if len(parts)==2 and parts[0]=='inspect-openclaw':
+            return json.dumps(_inspect_openclaw(ctx, parts[1]), ensure_ascii=False, indent=2)
         if len(parts)==2 and parts[0]=='audit':
             return json.dumps(audit_existing_run(parts[1]), ensure_ascii=False, indent=2)
         if len(parts)==2 and parts[0]=='route':
@@ -1083,19 +1191,25 @@ def command(ctx, raw_args: str) -> str:
         if len(parts)==3 and parts[0]=='compare':
             return json.dumps(compare_existing_runs(parts[1],parts[2]), ensure_ascii=False, indent=2)
         if len(parts)==2 and parts[0]=='cancel':
+            base = _run_root()
             with _ACTIVE_LOCK:
-                stop=_ACTIVE_JOBS.get(parts[1])
+                stop=_ACTIVE_JOBS.get((base, parts[1]))
                 if stop is not None: stop.set()
             return (f'Cancellation requested for {parts[1]}; applies after the current operation.'
                     if stop is not None else 'No active in-process job with this ID. Use status to inspect the report.')
         if len(parts)==3 and parts[0]=='install' and parts[2]=='--confirm':
+            _require_local(ctx)
             return json.dumps(install_validated(parts[1]),ensure_ascii=False,indent=2)
         if len(parts)==2 and parts[0]=='resume':
             return _launch(ctx,'',run_id=parts[1],resume=True)
+        if parts and parts[0]=='propose-fix':
+            _require_local_host(host)
+            from .session_fix import propose_fix
+            return propose_fix(ctx, parts[1:])
         if len(parts)==1:
             return _launch(ctx,raw)
         return 'Paste one GitHub URL, or run /universal-port help.'
-    except PortError as exc:
+    except (PortError, StorageError) as exc:
         return 'Universal Plugin Port BLOCKED: '+str(exc)
     except Exception as exc:
         return 'Universal Plugin Port FAILED ('+type(exc).__name__+'). No installation was claimed.'

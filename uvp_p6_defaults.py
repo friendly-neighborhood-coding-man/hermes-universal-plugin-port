@@ -14,9 +14,10 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .uvp_arxiv_p5 import validate_host_local_context
+from .uvp_arxiv_p5 import ALLOWED_SURFACES
 from .uvp_discovery import parse_skills_list
 from .uvp_routing import RoutingError
+from .uvp_storage import StorageError, checked_entry, plugin_subdir, profile_directory
 
 SCHEMA = "universal-port.p6-domain-defaults/1"
 PLUGIN = "ported-product-management"
@@ -50,31 +51,27 @@ def _result(status: str, *, choices=None, changed=0, defaults=None):
     }
 
 
-def _check_local(ctx, *, source=None, platform=None, session_id="", session_key=""):
+def _check_local(ctx):
     try:
-        surface = ctx.session_surface()
+        return ctx.session_surface() in ALLOWED_SURFACES
     except Exception:
         return False
-    if surface in {"cli", "tui"}:
-        return True
-    if surface != "local":
-        return False
-    verified, _ = validate_host_local_context(
-        source=source, platform=platform,
-        session_id=session_id, session_key=session_key)
-    return verified
 
 
-def _home():
-    value = os.environ.get("HERMES_HOME", "")
-    if not value:
-        raise DefaultsError("HERMES_HOME must be explicitly set")
-    root = Path(value)
-    if root.is_symlink() or not root.is_dir():
-        raise DefaultsError("Hermes home unavailable or linked")
-    if (root / "uvp-data").is_symlink():
-        raise DefaultsError("UVP data folder must not be a symlink")
-    return root / "uvp-data" / "p6-domain-defaults.json"
+def _locations():
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    root = plugin_subdir("uvp-data")
+    if root.parent.parent.parent != home.resolve():
+        raise DefaultsError("Hermes profile changed")
+    return root / "p6-domain-defaults.json", home
+
+
+def _snapshot(path: Path, home: Path):
+    current = checked_entry(path, directory=False)
+    source = path if current else profile_directory(home, "uvp-data") / path.name
+    return current, _read(source)
 
 
 def _valid_defaults(obj):
@@ -88,9 +85,7 @@ def _valid_defaults(obj):
 
 
 def _read(path: Path):
-    if path.is_symlink():
-        raise DefaultsError("Refusing symlink defaults file")
-    if not path.exists():
+    if not checked_entry(path, directory=False):
         return {"schema": SCHEMA, "revision": 0, "domains": {}, "history": []}
     if not path.is_file() or path.stat().st_size > 65536:
         raise DefaultsError("Invalid defaults file")
@@ -114,11 +109,11 @@ def _read(path: Path):
     return value
 
 
-def _save(path: Path, value: dict):
+def _save(path: Path, value: dict, *, replace=True):
     # Atomic on a single filesystem, no network or arbitrary command calls.
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.parent.is_symlink() or path.is_symlink():
-        raise DefaultsError("Refusing linked defaults path")
+    checked_entry(path.parent, directory=True)
+    checked_entry(path, directory=False)
     payload = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if len(payload.encode("utf-8")) > 65536:
         raise DefaultsError("Defaults file size limit exceeded")
@@ -132,9 +127,13 @@ def _save(path: Path, value: dict):
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-        if path.is_symlink():
-            raise DefaultsError("Refusing linked defaults path")
-        os.replace(tmp_name, path)
+        checked_entry(path.parent, directory=True)
+        checked_entry(path, directory=False)
+        if replace:
+            os.replace(tmp_name, path)
+        else:
+            # Publishing the first new-format file must never clobber a concurrent writer.
+            os.link(tmp_name, path)
     finally:
         if tmp_name and os.path.exists(tmp_name):
             os.unlink(tmp_name)
@@ -153,9 +152,8 @@ def _ask(ctx, domain: str, skill: str, previous: str | None):
         return None
 
 
-def propose_domain_defaults(ctx, *, source=None, platform=None, session_id="", session_key=""):
-    if not _check_local(ctx, source=source, platform=platform,
-                        session_id=session_id, session_key=session_key):
+def propose_domain_defaults(ctx):
+    if not _check_local(ctx):
         return _result("LOCAL_SESSION_REQUIRED")
     try:
         observed = parse_skills_list(ctx.dispatch_tool("skills_list", {}))
@@ -165,9 +163,9 @@ def propose_domain_defaults(ctx, *, source=None, platform=None, session_id="", s
     if not expected.issubset(set(observed["names"])):
         return _result("PORTED_SKILLS_NOT_INSTALLED")
     try:
-        path = _home()
-        before = _read(path)
-    except DefaultsError:
+        path, home = _locations()
+        current, before = _snapshot(path, home)
+    except (DefaultsError, StorageError, ImportError, OSError):
         return _result("DEFAULT_STORE_UNAVAILABLE")
     proposed = dict(before["domains"])
     choices = {}
@@ -189,28 +187,27 @@ def propose_domain_defaults(ctx, *, source=None, platform=None, session_id="", s
     }])[-5:]
     try:
         # An external edit between prompt and write must not be overwritten.
-        if _read(path) != before:
+        if _locations() != (path, home) or _snapshot(path, home) != (current, before):
             return _result("CONCURRENT_CHANGE_REFUSED", choices=choices,
                            defaults=before["domains"])
         _save(path, {
             "schema": SCHEMA,
             "revision": before["revision"] + 1,
             "domains": proposed, "history": history,
-        })
-    except (DefaultsError, OSError):
+        }, replace=current)
+    except (DefaultsError, StorageError, ImportError, OSError):
         return _result("SAVE_FAILED", choices=choices, defaults=before["domains"])
     n = sum(before["domains"].get(k) != v for k, v in proposed.items())
     return _result("UPDATED", choices=choices, changed=n, defaults=proposed)
 
 
-def undo_last_defaults(ctx, *, source=None, platform=None, session_id="", session_key=""):
-    if not _check_local(ctx, source=source, platform=platform,
-                        session_id=session_id, session_key=session_key):
+def undo_last_defaults(ctx):
+    if not _check_local(ctx):
         return _result("LOCAL_SESSION_REQUIRED")
     try:
-        path = _home()
-        before = _read(path)
-    except DefaultsError:
+        path, home = _locations()
+        current, before = _snapshot(path, home)
+    except (DefaultsError, StorageError, ImportError, OSError):
         return _result("DEFAULT_STORE_UNAVAILABLE")
     if not before["history"]:
         return _result("NO_HISTORY", defaults=before["domains"])
@@ -226,14 +223,14 @@ def undo_last_defaults(ctx, *, source=None, platform=None, session_id="", sessio
         return _result("RESTORE_NOT_APPROVED", defaults=before["domains"])
     previous = before["history"][-1]["before"]
     try:
-        if _read(path) != before:
+        if _locations() != (path, home) or _snapshot(path, home) != (current, before):
             return _result("CONCURRENT_CHANGE_REFUSED", defaults=before["domains"])
         _save(path, {
             "schema": SCHEMA,
             "revision": before["revision"] + 1,
             "domains": previous,
             "history": before["history"][:-1],
-        })
-    except (DefaultsError, OSError):
+        }, replace=current)
+    except (DefaultsError, StorageError, ImportError, OSError):
         return _result("SAVE_FAILED", defaults=before["domains"])
     return _result("RESTORED", defaults=previous)
