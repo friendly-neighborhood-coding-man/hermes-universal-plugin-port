@@ -18,6 +18,16 @@ If you left the plugin disabled, run `hermes plugins enable universal-plugin-por
 
 **Review a local skill before installing it.** [Essential in 0.9.0](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.0#review-a-skill) is a separate, read-only command. It leaves the Hermes Skills Guard decision unchanged and adds file-and-line observations. The default example skips SkillSpector and deliberately returns `INCOMPLETE` (exit 3); exit 0 means review completed, never install approval.
 
+### Essential reporting hotfix
+
+The original `v0.9.0` tag above is unchanged. For the reporting hotfix, install this separate Git pin on Hermes Agent 1.0.0:
+
+```sh
+hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref e3509488acdfb6891441a944c34f089e32309378
+```
+
+The hotfix keeps findings visible when SkillSpector reports unresolved-reference caveats. It does not change Hermes's install decision. See the [hotfix notes](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/blob/e3509488acdfb6891441a944c34f089e32309378/CHANGELOG.md#090-essential-reporting-hotfix-separate-git-pin) for report-format compatibility.
+
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. A disposable Hermes home is **not** an OS sandbox.
 
 ## Before and after: one tested package
@@ -32,6 +42,18 @@ The pinned target is Anthropic's Apache-2.0 `knowledge-work-plugins/product-mana
 This holds for all three pilot Skills. Both failures are real Hermes behaviour, not simulated. Each adaptation is recorded with before and after SHA-256 in `ADAPTATION_MANIFEST.json`, and `original/` stays byte-identical.
 
 **Codex or Antigravity?** [Skills-only staging](#preview-codex-and-antigravity-skills-only-staging) is a preview in this release. It doesn't connect accounts or bring across MCP, hooks, or rules. Validate each staged package before installation.
+
+## Essential benchmark: 556 static reviews
+
+On the fixed SkillTrustBench v1.1 evaluation split, the two scanners surfaced different warnings. This table shows the share of each benchmark label with at least one HIGH or CRITICAL finding.
+
+| Configuration | Malicious (316) | Suspicious (74) | Normal (166) | Review complete |
+| --- | ---: | ---: | ---: | ---: |
+| Hermes Skills Guard | 222 (70.3%) | 28 (37.8%) | 23 (13.9%) | 522/556 (93.9%) |
+| NVIDIA SkillSpector, no LLM | 271 (85.8%) | 45 (60.8%) | 57 (34.3%) | 358/556 (64.4%) |
+| Essential (both + UVP observations) | 287 (90.8%) | 55 (74.3%) | 67 (40.4%) | 309/556 (55.6%) |
+
+Warnings from incomplete reviews are included. These are warning rates by dataset label, not validated detection or false-positive rates. No Skill code was executed; Deeper was not evaluated. [Method, timing, and charts](docs/ESSENTIAL_BENCHMARK.md).
 
 ## Details and safeguards
 
