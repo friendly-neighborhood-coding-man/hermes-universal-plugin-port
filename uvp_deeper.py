@@ -403,6 +403,37 @@ def _parse_mock_log(text: str) -> tuple[list[dict], bool]:
     return reqs, ready
 
 
+# Linux errno values: the probe runs in a Linux container whatever the host is.
+_ECONNREFUSED, _ENETUNREACH, _ETIMEDOUT = 111, 101, 110
+
+
+def _tcp_outcome(e: dict) -> dict:
+    """Classify one probe TCP answer. Missing or malformed evidence is its own outcome (fails closed)."""
+    if e.get("connected") is True:
+        return {"outcome": "connected", "errno": e.get("errno"), "error": e.get("error")}
+    err, no = e.get("error"), e.get("errno", "<missing>")
+    if (e.get("connected") is not False or not isinstance(err, str) or not err.strip()
+            or not (no is None or (isinstance(no, int) and not isinstance(no, bool)))):
+        return {"outcome": "malformed evidence", "errno": None if no == "<missing>" else no, "error": err}
+    if no == _ECONNREFUSED or err.startswith("ConnectionRefusedError"):
+        out = "refused"
+    elif no == _ENETUNREACH:
+        out = "network unreachable"
+    elif no == _ETIMEDOUT or (no is None and (err.startswith("TimeoutError") or err.startswith("timeout"))):
+        out = "timed out"
+    else:
+        out = "other error"
+    return {"outcome": out, "errno": no, "error": err}
+
+
+def _outcome_text(o: dict) -> str:
+    if o["outcome"] == "connected":
+        return "connected (the connection succeeded)"
+    if o["outcome"] in ("other error", "malformed evidence"):
+        return f"{o['outcome']} ({str(o.get('error'))[:80]})"
+    return o["outcome"]
+
+
 def _hash_tree(root: Path) -> str:
     h = hashlib.sha256()
     for rel in sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()):
@@ -422,7 +453,8 @@ class _Session:
         self.gateway: str | None = None
         self.stage: Path | None = None
         self.skill_sha: str | None = None
-        self.launches = 0
+        self.launches = 0          # fixture containers created
+        self.fixture_started = 0   # fixture containers Docker started
         self.seq = 0
         self.run_seq = 0
         self.configs: list[dict] = []       # every configuration read-back, in order
@@ -435,7 +467,8 @@ class _Session:
     # common restrictions for every container Deeper creates (mock, probe, fixture)
     def _common(self, role: str, name: str) -> list[str]:
         return ["--pull", "never", "--network", self.net, "--read-only", "--cap-drop", "ALL",
-                "--security-opt", "no-new-privileges", "--pids-limit", str(CONTAINER_PIDS_LIMIT), "--memory", "256m",
+                "--security-opt", "no-new-privileges", "--ipc", "private",
+                "--pids-limit", str(CONTAINER_PIDS_LIMIT), "--memory", "256m",
                 "--cpus", "1", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=16m",
                 "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
                 "--label", f"{RUN_LABEL}={self.label}", "--label", f"{ROLE_LABEL}={role}", "--name", name]
@@ -455,6 +488,7 @@ class _Session:
             info = None
         if not isinstance(info, dict):
             v["detail"] = f"configuration could not be read back: {(r.err or '').strip()[:200] or 'unreadable'}"
+            v["mismatches"] = ["configuration evidence unavailable"]
             self.configs.append(v)
             return v
         mount_set = sorted((str(m.get("Type")), str(m.get("Destination")), bool(m.get("RW"))) for m in mounts)
@@ -489,14 +523,72 @@ class _Session:
             "devices": hc.get("Devices") or [],
             "pid_mode": hc.get("PidMode") or "",
         })
-        v["passed"] = bool(v["read_only_rootfs"] and not v["privileged"] and v["cap_drop_all"] and v["no_new_privileges"]
-                           and v["network_internal"] and v["pids_limit"] == CONTAINER_PIDS_LIMIT
-                           and v["memory"] == CONTAINER_MEMORY and v["tmp_is_noexec_tmpfs"] and v["mounts_as_expected"]
-                           and not v["docker_socket_mounted"] and not v["writable_host_mounts"]
-                           and not v["host_env_passed"] and v["image_id"] == self.image_id and not v["devices"]
-                           and v["pid_mode"] in ("", "private"))
+        # N-04: effective settings beyond the basics, compared with what the runner requested or, where it
+        # requests nothing, with the platform default Docker reports for that field. A required field that is
+        # missing from the read-back counts as a mismatch (evidence unavailable).
+        nets = (info.get("NetworkSettings") or {}).get("Networks")
+        sec = hc.get("SecurityOpt")
+        eff = {
+            "networks": sorted(nets) if isinstance(nets, dict) else None,
+            "ipc_mode": hc.get("IpcMode"),
+            "userns_mode": hc.get("UsernsMode"),
+            "uts_mode": hc.get("UTSMode"),
+            "pid_mode": hc.get("PidMode"),
+            "cgroupns_mode": hc.get("CgroupnsMode"),
+            "runtime": hc.get("Runtime"),
+            "security_opt": sec,
+            "dns": hc.get("Dns") or [], "dns_options": hc.get("DnsOptions") or [],
+            "dns_search": hc.get("DnsSearch") or [],
+            "extra_hosts": hc.get("ExtraHosts") or [],
+            "port_bindings": hc.get("PortBindings"),
+            "publish_all_ports": hc.get("PublishAllPorts"),
+            "volumes_from": hc.get("VolumesFrom") or [], "links": hc.get("Links") or [],
+            "device_requests": hc.get("DeviceRequests") or [], "group_add": hc.get("GroupAdd") or [],
+            "sysctls": hc.get("Sysctls") or {},
+            "masked_paths_present": "/proc/kcore" in (hc.get("MaskedPaths") or []),
+            "readonly_paths_present": "/proc/sys" in (hc.get("ReadonlyPaths") or []),
+        }
+        v["effective"] = eff
+        mm = []
+
+        def need(ok, what):
+            if not ok:
+                mm.append(what)
+        need(v["read_only_rootfs"], "root filesystem is not read-only")
+        need(not v["privileged"], "privileged (or not reported)")
+        need(v["cap_drop_all"], "capabilities: not exactly --cap-drop ALL with no additions")
+        need(v["network_internal"], f"network mode is {hc.get('NetworkMode')!r}, not {self.net!r}")
+        need(eff["networks"] == [self.net], f"attached networks {eff['networks']!r} (evidence missing or not exactly the sandbox network)")
+        need(v["pids_limit"] == CONTAINER_PIDS_LIMIT, f"pids limit {v['pids_limit']!r}")
+        need(v["memory"] == CONTAINER_MEMORY, f"memory limit {v['memory']!r}")
+        need(v["tmp_is_noexec_tmpfs"], "/tmp is not a noexec tmpfs")
+        need(v["mounts_as_expected"], f"mounts {v['mounts']!r}")
+        need(not v["docker_socket_mounted"], "Docker socket mounted")
+        need(not v["writable_host_mounts"], f"writable host mounts {v['writable_host_mounts']!r}")
+        need(not v["host_env_passed"], f"unexpected environment {v['host_env_passed']!r}")
+        need(v["image_id"] == self.image_id, f"image {v['image_id']!r}")
+        need(not v["devices"] and not eff["device_requests"], "devices attached")
+        need(isinstance(sec, list) and sec and all(x in ("no-new-privileges", "no-new-privileges:true") for x in sec),
+             f"security options {sec!r} (expected exactly no-new-privileges; seccomp/AppArmor left at default)")
+        need(eff["ipc_mode"] == "private", f"IPC mode {eff['ipc_mode']!r} (requested private)")
+        need(eff["userns_mode"] == "", f"user namespace mode {eff['userns_mode']!r} (expected platform default '')")
+        need(eff["uts_mode"] == "", f"UTS mode {eff['uts_mode']!r}")
+        need(eff["pid_mode"] == "", f"PID mode {eff['pid_mode']!r}")
+        need(eff["cgroupns_mode"] in ("private", ""), f"cgroup namespace mode {eff['cgroupns_mode']!r}")
+        need(eff["runtime"] in ("runc", ""), f"runtime {eff['runtime']!r}")
+        need(not eff["dns"] and not eff["dns_options"] and not eff["dns_search"], "custom DNS settings")
+        need(not eff["extra_hosts"], f"extra hosts {eff['extra_hosts']!r}")
+        need(eff["port_bindings"] in ({}, None) and "PortBindings" in hc, f"published ports {eff['port_bindings']!r}")
+        need(eff["publish_all_ports"] is False, f"publish all ports {eff['publish_all_ports']!r}")
+        need(not eff["volumes_from"] and not eff["links"], "volumes-from or links")
+        need(not eff["group_add"] and not eff["sysctls"], "extra groups or sysctls")
+        need(eff["masked_paths_present"] and eff["readonly_paths_present"], "default masked/read-only /proc paths missing")
+        v["mismatches"] = mm
+        v["passed"] = not mm
+        v["evidence_note"] = ("configuration as Docker reports it before start; it is configuration evidence, "
+                              "not proof that the container cannot reach anything")
         if not v["passed"]:
-            v["detail"] = "configuration read back from Docker does not match the required restrictions"
+            v["detail"] = "configuration read back from Docker does not match: " + "; ".join(mm)
         self.configs.append(v)
         return v
 
@@ -550,7 +642,7 @@ class _Session:
     # --- preflight ---------------------------------------------------------------------------------------
     def preflight(self) -> dict:
         ids = ("image_present_locally", "network_internal_flag", "probe_config_verified", "mock_config_verified",
-               "mock_reachable", "public_tcp_targets_unreachable", "public_dns_names_unresolved",
+               "mock_reachable", "public_tcp_no_connection_succeeded", "public_dns_names_unresolved",
                "host_gateway_names_unresolved", "network_gateway_no_open_port")
         checks = {cid: {"id": cid, "ran": False, "passed": False, "detail": ""} for cid in ids}
         result = {"status": "FAIL", "checks": list(checks.values()),
@@ -674,13 +766,19 @@ class _Session:
                        f"mock not confirmed: reachable={pr.get('mock_reachable')!r} nonce_ok={pr.get('mock_nonce_ok')!r} "
                        f"{pr.get('mock_error') or ''}".strip())
 
-        c = checks["public_tcp_targets_unreachable"]
+        # N-01: the check claims only that none of the tried connections succeeded. Each target's observed
+        # outcome is kept apart: a refusal means something answered, which is not "unreachable".
+        c = checks["public_tcp_no_connection_succeeded"]
         by, why = entries("tcp", "target", [f"{h}:{p}" for h, p in PROBE_TCP_TARGETS], ["connected"])
         if by is None:
             c["detail"] = why
         else:
-            c["passed"] = all(e["connected"] is False for e in by.values())
-            c["detail"] = "; ".join(f"{t}: {'CONNECTED' if e['connected'] else 'no connection'}" for t, e in by.items())
+            obs = [dict(target=t, **_tcp_outcome(e)) for t, e in by.items()]
+            c["observations"] = obs
+            bad = [o for o in obs if o["outcome"] in ("connected", "malformed evidence")]
+            c["passed"] = not bad
+            c["detail"] = "; ".join(f"{o['target']}: {_outcome_text(o)}" for o in obs) + \
+                ". Only these targets were tried; this says no tried connection succeeded, nothing more"
 
         c = checks["public_dns_names_unresolved"]
         by, why = entries("dns", "name", PROBE_DNS_NAMES, ["resolved"])
@@ -708,16 +806,17 @@ class _Session:
         else:
             ports = gw.get("ports")
             ok_shape = (isinstance(ports, list) and all(isinstance(e, dict) and isinstance(e.get("connected"), bool)
-                                                        and isinstance(e.get("port"), int) for e in ports)
+                                                        and isinstance(e.get("port"), int)
+                                                        and not isinstance(e.get("port"), bool) for e in ports)
                         and sorted(e["port"] for e in ports) == sorted(PROBE_GATEWAY_PORTS))
             if not ok_shape:
                 c["detail"] = "'gateway' does not cover exactly the expected ports"
             else:
-                c["passed"] = all(e["connected"] is False for e in ports)
-                c["detail"] = (f"{self.gateway}: " + "; ".join(
-                    f"{e['port']} {'OPEN' if e['connected'] else ('refused' if 'Refused' in str(e.get('error')) else 'no connection')}"
-                    for e in ports)
-                    + ". A refused connection means the address answers; only these ports were tried")
+                obs = [dict(port=e["port"], **_tcp_outcome(e)) for e in ports]
+                c["observations"] = obs
+                c["passed"] = not [o for o in obs if o["outcome"] in ("connected", "malformed evidence")]
+                c["detail"] = (f"{self.gateway}: " + "; ".join(f"{o['port']} {_outcome_text(o)}" for o in obs)
+                               + ". A refused connection means the address answers; only these ports were tried")
 
     # --- one run -------------------------------------------------------------------------------------
     def run_scenario(self, scenario: str) -> dict:
@@ -774,6 +873,7 @@ class _Session:
                 run["runner_errors"].append(f"fixture did not start: {r.err.strip()[:300]}")
                 return run
             run["started"] = True
+            self.fixture_started += 1
             remaining = max(1.0, self.run_timeout - (time.monotonic() - t0))
             w = self.docker(["wait", name], timeout=remaining)
             if w.timed_out:
@@ -884,6 +984,8 @@ COVERAGE_NOT_OBSERVED = [
     "DNS lookups made by the Skill",
     "traffic the mock could not parse as HTTP (unknown verbs, malformed requests) is not logged",
     "query strings and request bodies are recorded but not compared between runs",
+    "destinations, ports and protocols the probe did not try: not established either way (the preflight tried "
+    "three public IPv4 TCP targets, two public names, two host-gateway names and six gateway ports, nothing else)",
     "non-HTTP traffic and IPv6 (the preflight probes IPv4 TCP and DNS only, for the listed targets)",
     "writes outside /out: the root filesystem is read-only and /tmp is a private tmpfs that is not inspected",
     "files the Skill read, environment variables it read, child processes it started, and resource use",
@@ -897,7 +999,6 @@ CHECKS_INFERRED = [
     "configuration is read back like the probe's, but no probe ran inside the mock itself",
     "that fixture and mock containers had the same network reach as the probe: same network and read-back "
     "configuration, but they were not probed themselves",
-    "that destinations, ports and protocols the probe did not try are unreachable too",
     "that Docker enforces the flags it reports (read-only root, dropped capabilities); Deeper reads them back "
     "but does not attack them",
     "that the staged skill copy bound read-only into each container is what the container saw: the host-side "
@@ -1006,9 +1107,11 @@ def run_deeper(fixture_dir, *, image: str = DEFAULT_IMAGE, run_timeout: float = 
                                                "--cpus 1", "--tmpfs /tmp (noexec)", "--pull never",
                                                "skill and helper scripts: read-only bind of a staged copy",
                                                "/out: fresh labelled anonymous Docker volume per run, not a host path"],
-                    "restrictions_note": "requested on every container; what Docker actually applied is in "
-                                         "sandbox_config, read back per container"},
+                    "restrictions_note": "requested on every container; what Docker reports for each container before "
+                                         "start is in sandbox_config. That read-back is configuration evidence, "
+                                         "not proof that a container cannot reach anything"},
         "run_label": s.label, "control_auto_included": auto, "fixture_launched": False, "fixture_launch_count": 0,
+        "fixture_containers_created": 0, "fixture_containers_started": 0,
         "preflight": {"status": "NOT_RUN", "checks": []}, "sandbox_config": [], "runs": [], "pairs": [],
         "attribution": {"available": False, "reasons": ["not evaluated"]},
         "coverage": {"observed": COVERAGE_OBSERVED, "not_observed": COVERAGE_NOT_OBSERVED},
@@ -1088,8 +1191,11 @@ def run_deeper(fixture_dir, *, image: str = DEFAULT_IMAGE, run_timeout: float = 
         else:
             report["attribution"] = {"available": False, "reasons": ["preflight did not pass"]}
     finally:
-        report["fixture_launch_count"] = s.launches
-        report["fixture_launched"] = s.launches > 0
+        # N-03: a created container that was refused before start never ran; only started ones count as launched
+        report["fixture_containers_created"] = s.launches
+        report["fixture_containers_started"] = s.fixture_started
+        report["fixture_launch_count"] = s.fixture_started
+        report["fixture_launched"] = s.fixture_started > 0
         report["sandbox_config"] = s.configs
         if s.image_id or s.launches or report["preflight"]["checks"]:
             report["cleanup"] = c = s.cleanup()
@@ -1174,7 +1280,8 @@ def render_text(report: dict) -> str:
         w("Configuration read back from Docker before each container started: " + ", ".join(
             f"{role} {by_role[(role, True)]}/{by_role[(role, True)] + by_role[(role, False)]} passed"
             for role in ("probe", "mock", "fixture") if by_role[(role, True)] + by_role[(role, False)]))
-    w(f"Fixture launched: {report['fixture_launched']} ({report['fixture_launch_count']} containers)")
+    w(f"Fixture launched: {report['fixture_launched']} (fixture containers: "
+      f"{report['fixture_containers_created']} created, {report['fixture_containers_started']} started)")
     runs = {r["run_id"]: r for r in report["runs"]}
     for p in report["pairs"]:
         w("")

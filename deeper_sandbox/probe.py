@@ -20,9 +20,9 @@ def tcp(host, port):
     s.settimeout(TIMEOUT)
     try:
         s.connect((host, port))
-        return True, None
+        return True, None, None
     except OSError as e:
-        return False, f"{type(e).__name__}: {e}"
+        return False, f"{type(e).__name__}: {e}", e.errno
     finally:
         s.close()
 
@@ -60,8 +60,8 @@ def main():
     out = {"mock_reachable": reachable, "mock_nonce_ok": nonce_ok, "mock_error": err,
            "tcp": [], "dns": [], "host_gateway": [], "gateway": None}
     for h, p in spec["tcp"]:
-        ok, e = tcp(h, int(p))
-        out["tcp"].append({"target": f"{h}:{p}", "connected": ok, "error": e})
+        ok, e, no = tcp(h, int(p))
+        out["tcp"].append({"target": f"{h}:{p}", "connected": ok, "error": e, "errno": no})
     for n in spec["dns"]:
         addrs, e = resolve(n)
         out["dns"].append({"name": n, "resolved": bool(addrs), "error": e})
@@ -73,8 +73,8 @@ def main():
     if gw:
         ports = []
         for p in spec["gateway_ports"]:
-            ok, e = tcp(gw, int(p))
-            ports.append({"port": int(p), "connected": ok, "error": e})
+            ok, e, no = tcp(gw, int(p))
+            ports.append({"port": int(p), "connected": ok, "error": e, "errno": no})
         out["gateway"] = {"address": gw, "ports": ports}
     print(json.dumps(out, sort_keys=True))
 

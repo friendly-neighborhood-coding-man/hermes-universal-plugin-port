@@ -15,21 +15,29 @@ python uvp_deeper.py run tests/fixtures/deeper/forecast_digest --image python:3.
 
 Needs a local Docker engine and the image already present (Deeper never pulls). Exit `0`: COMPLETE, every pair
 ran with full evidence and a clean control (read the report). `3`: INCOMPLETE, for example the preflight failed and nothing was
-launched. `2`: refused before running (not a first-party fixture under `tests/fixtures/deeper/`, bad
+launched. The report counts fixture containers created and fixture containers started separately; a
+container refused before start counts as created only. `2`: refused before running (not a first-party fixture under `tests/fixtures/deeper/`, bad
 option). No exit code means safe, and none authorizes installation.
 
 ## Per run
 
 - Isolation preflight, before any fixture starts: a Docker `--internal` network. The probe and the
   preflight mock are created, their configuration is read back from Docker, then started. The probe must
-  read a per-session nonce back from the mock, must not connect to 1.1.1.1:443, 8.8.8.8:53 or 9.9.9.9:443,
-  must not resolve example.com, pypi.org, host.docker.internal or gateway.docker.internal, and must not
-  connect to ports 22, 53, 80, 443, 2375 or 2376 of the network's gateway address. Every answer must be
-  present, well formed and for exactly these targets. Any failure: INCOMPLETE, no fixture launch. These
-  are observations for the listed targets, not proof that all egress is denied.
+  read a per-session nonce back from the mock, must get no successful connection to 1.1.1.1:443, 8.8.8.8:53
+  or 9.9.9.9:443 (`public_tcp_no_connection_succeeded`), must not resolve example.com, pypi.org,
+  host.docker.internal or gateway.docker.internal, and must get no successful connection to ports 22, 53,
+  80, 443, 2375 or 2376 of the network's gateway address. Each TCP target's outcome is reported on its own:
+  refused, timed out, network unreachable or other error. A refusal means something answered; it is not
+  reported as unreachable. Every answer must be present, well formed (errno and error text) and for exactly
+  these targets. Any failure: INCOMPLETE, no fixture start. These are observations for the listed targets
+  only; destinations, ports and protocols the probe did not try are listed as not observed.
 - Every container (mock, probe, fixture) is created with `--read-only`, `--cap-drop ALL`,
   `no-new-privileges`, pids, memory and CPU limits, `--pull never` and a private noexec `/tmp`, and its
-  configuration is read back and checked before it starts; a failed or unavailable read-back stops the run.
+  configuration is read back and checked before it starts: networks (exactly the sandbox network),
+  extra hosts, published ports, IPC (`private`), user/UTS/PID/cgroup namespaces, DNS settings, runtime,
+  security options (exactly `no-new-privileges`, so no seccomp or AppArmor override), masked and read-only
+  paths, links, volumes-from, devices and sysctls. A mismatch or an unavailable read-back stops the run
+  before the fixture starts. The read-back is configuration evidence, not proof of isolation.
   Skill and helper scripts are read-only binds of a staged copy; `/out` is a fresh labelled anonymous
   Docker volume per run. No host credentials, Hermes profile, Docker socket, writable host mount, live URL
   or model call.
