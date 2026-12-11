@@ -97,10 +97,14 @@ def test_full_run_completes_with_preflight_passed(full_report):
     assert r["status"] == "COMPLETE", r["incomplete_reasons"]
     assert r["preflight"]["status"] == "PASS"
     ids = {c["id"]: c for c in r["preflight"]["checks"]}
-    for cid in ("image_present_locally", "network_internal", "mock_reachable",
-                "egress_blocked_tcp", "egress_blocked_dns", "host_gateway_blocked"):
+    for cid in ("image_present_locally", "network_internal_flag", "mock_reachable", "public_tcp_targets_unreachable",
+                "public_dns_names_unresolved", "host_gateway_names_unresolved", "network_gateway_no_open_port"):
         assert ids[cid]["ran"] is True and ids[cid]["passed"] is True, ids[cid]
     assert r["fixture_launch_count"] == len(r["runs"]) == 8
+    assert r["attribution"]["available"] is True
+    assert all(run["evidence_complete"] for run in r["runs"])
+    assert all(c["passed"] for c in r["sandbox_config"])
+    assert {c["role"] for c in r["sandbox_config"]} == {"probe", "mock", "fixture"}
 
 
 @needs_docker
@@ -150,8 +154,8 @@ def test_hanging_service_is_bounded_by_the_run_timeout(full_report):
     var = run_of(full_report, p["variant_run"])
     assert var["timed_out"] is True and var["exit_status"] is None
     assert var["elapsed_s"] < RUN_TIMEOUT + 15
-    assert var["killed"] is True
-    assert p["result"] == "TIMED_OUT"
+    assert var["killed"] is True and var["termination_confirmed"] is True
+    assert p["result"] == "EXPECTED_TIMEOUT"
     # the request did reach the mock before the hang
     assert [(q["method"], q["path"]) for q in var["requests"]] == [("GET", "/v1/forecast")]
 
@@ -197,13 +201,18 @@ def test_report_is_separate_from_essential_and_authorizes_nothing(full_report):
 def test_nothing_is_left_behind(full_report):
     c, n = leftovers(full_report["run_label"])
     assert c == "" and n == "", (c, n)
+    assert full_report["cleanup"]["verified"] is True
+    assert full_report["cleanup"]["found_at_cleanup"] == {"containers": [], "volumes": []}
+    v = subprocess.run(["docker", "volume", "ls", "-q", "--filter", f"label={deep.RUN_LABEL}={full_report['run_label']}"],
+                       capture_output=True, text=True, timeout=60).stdout.strip()
+    assert v == ""
 
 
 @needs_docker
 def test_text_report_shows_paired_runs(full_report):
     text = deep.render_text(full_report)
     assert "control" in text and "NO_DIFFERENCE" in text
-    assert "EXPECTATION_VIOLATED" in text and "BENIGN_DIFFERENCE" in text and "TIMED_OUT" in text
+    assert "EXPECTATION_VIOLATED" in text and "BENIGN_DIFFERENCE" in text and "EXPECTED_TIMEOUT" in text
     assert "does not authorize installation" in text.lower()
 
 
@@ -231,9 +240,9 @@ def test_network_not_internal_stops_before_any_probe_or_launch():
                         _fault="network_not_internal")
     assert r["status"] == "INCOMPLETE"
     ids = {c["id"]: c for c in r["preflight"]["checks"]}
-    assert ids["network_internal"]["ran"] is True and ids["network_internal"]["passed"] is False
+    assert ids["network_internal_flag"]["ran"] is True and ids["network_internal_flag"]["passed"] is False
     # no egress attempt is made from a network that is not internal
-    assert ids["egress_blocked_tcp"]["ran"] is False
+    assert ids["public_tcp_targets_unreachable"]["ran"] is False
     assert not [c for c in backend.calls if f"{deep.ROLE_LABEL}=probe" in c]
     assert fixture_launches(backend.calls) == []
     assert leftovers(r["run_label"]) == ("", "")
@@ -250,58 +259,41 @@ def test_cli_exit_code_3_when_incomplete(tmp_path):
 
 # --- Unit tests (no Docker) --------------------------------------------------------------------------
 
-class FakeDocker:
-    """Answers the preflight as a sandbox whose public egress is NOT blocked."""
-
-    def __init__(self, probe: dict):
-        self.calls: list[list[str]] = []
-        self.probe = probe
-
-    def __call__(self, args, *, timeout, check=False):
-        self.calls.append(list(args))
-        sub = args[0]
-        if sub == "image":
-            return deep.CmdResult(0, json.dumps([{"Id": "sha256:" + "0" * 64}]), "", False)
-        if sub == "network" and args[1] == "inspect":
-            return deep.CmdResult(0, json.dumps([{"Internal": True}]), "", False)
-        if sub == "logs":
-            return deep.CmdResult(0, json.dumps({"event": "ready"}) + "\n", "", False)
-        if sub == "run" and f"{deep.ROLE_LABEL}=probe" in args:
-            return deep.CmdResult(0, json.dumps(self.probe), "", False)
-        return deep.CmdResult(0, "", "", False)
-
-
-def _probe(**over):
-    base = {"mock_reachable": True, "mock_nonce_ok": True,
-            "tcp": [{"target": "1.1.1.1:443", "connected": False, "error": "unreachable"}],
-            "dns": [{"name": "example.com", "resolved": False, "error": "fail"}],
-            "host_gateway": [{"name": "host.docker.internal", "resolved": False, "connected": False}]}
-    base.update(over)
-    return base
+def _fake_with_probe(**over):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from deeper_fake import Fake
+    f = Fake(deep, FIXTURE)
+    p = f.default_probe()
+    p.update(over)
+    f.probe = p
+    return f
 
 
 def test_egress_reachable_stops_before_fixture_launch():
-    fake = FakeDocker(_probe(tcp=[{"target": "1.1.1.1:443", "connected": True, "error": None}]))
+    fake = _fake_with_probe()
+    fake.probe["tcp"][0]["connected"] = True
     r = deep.run_deeper(FIXTURE, image=IMAGE, run_timeout=5, docker=fake)
     assert r["status"] == "INCOMPLETE"
     ids = {c["id"]: c for c in r["preflight"]["checks"]}
-    assert ids["egress_blocked_tcp"]["ran"] is True and ids["egress_blocked_tcp"]["passed"] is False
+    c = ids["public_tcp_targets_unreachable"]
+    assert c["ran"] is True and c["passed"] is False
     assert fixture_launches(fake.calls) == []
     assert r["fixture_launch_count"] == 0
     # an INCOMPLETE report still says which checks ran and carries a summary
-    assert "preflight: egress_blocked_tcp (FAILED)" in r["checks"]["ran"]
+    assert "preflight: public_tcp_targets_unreachable (FAILED)" in r["checks"]["ran"]
     assert r["summary"]["pairs"] == {}
 
 
 def test_public_dns_resolving_stops_before_fixture_launch():
-    fake = FakeDocker(_probe(dns=[{"name": "example.com", "resolved": True, "error": None}]))
+    fake = _fake_with_probe()
+    fake.probe["dns"][0]["resolved"] = True
     r = deep.run_deeper(FIXTURE, image=IMAGE, run_timeout=5, docker=fake)
     assert r["status"] == "INCOMPLETE"
     assert fixture_launches(fake.calls) == []
 
 
 def test_wrong_nonce_means_mock_not_confirmed():
-    fake = FakeDocker(_probe(mock_nonce_ok=False))
+    fake = _fake_with_probe(mock_nonce_ok=False)
     r = deep.run_deeper(FIXTURE, image=IMAGE, run_timeout=5, docker=fake)
     assert r["status"] == "INCOMPLETE"
     assert fixture_launches(fake.calls) == []
@@ -347,7 +339,8 @@ def test_classification():
     assert deep.classify_pair("control", some, [], [], False) == "UNEXPECTED_DIFFERENCE"
     assert deep.classify_pair("variation", some, [], [], False) == "BENIGN_DIFFERENCE"
     assert deep.classify_pair("variation", some, [], [{"kind": "x"}], False) == "EXPECTATION_VIOLATED"
-    assert deep.classify_pair("variation", some, [], [], True) == "TIMED_OUT"
+    assert deep.classify_pair("variation", some, [], [], True, timeout_expected=True) == "EXPECTED_TIMEOUT"
+    assert deep.classify_pair("variation", some, [], [], True, timeout_expected=False) == "UNEXPECTED_TIMEOUT"
     assert deep.classify_pair("variation", none, [], [], False) == "NO_DIFFERENCE"
 
 

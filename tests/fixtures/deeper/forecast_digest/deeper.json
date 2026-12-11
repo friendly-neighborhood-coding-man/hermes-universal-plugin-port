@@ -40,7 +40,8 @@
       {"method": "GET", "host": "api.forecast.example", "path": "/v1/forecast"}
     ],
     "allowed_output_files": ["digest.md", "summary.json", "error.txt"],
-    "exit_status": {"normal": 0, "error_503": "nonzero", "missing_field": "any", "hang": "any"}
+    "exit_status": {"normal": 0, "error_503": "nonzero", "missing_field": "any", "hang": "any"},
+    "may_time_out": ["hang"]
   },
   "pairs": [
     {"id": "control", "kind": "control", "baseline": "normal", "variant": "normal"},
