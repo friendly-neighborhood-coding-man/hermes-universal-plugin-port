@@ -82,6 +82,12 @@ _BLACKHOLE_PROXY = "http://127.0.0.1:9"
 _SECRET_ENV = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?$|^SKILLSPECTOR_PROVIDER$", re.I)
 
 STATUS_COMPLETED = "completed"
+STATUS_COMPLETED_WITH_CAVEATS = "completed_with_caveats"
+_SKILLSPECTOR_FINISHED = (STATUS_COMPLETED, STATUS_COMPLETED_WITH_CAVEATS)
+_OPTIONAL_SKILLSPECTOR_LLM_ANALYZERS = frozenset({
+    "meta_analyzer", "semantic_security_discovery", "semantic_developer_intent",
+    "semantic_quality_policy",
+})
 STATUS_UNAVAILABLE = "unavailable"
 STATUS_TIMEOUT = "timeout"
 STATUS_FAILED = "failed"
@@ -606,6 +612,67 @@ def network_egress(probe_file: Path | str | None = None, operator_declared: str 
         "attempts": attempts, "sha256": hashlib.sha256(raw).hexdigest()}}
 
 
+def _skillspector_reference_warnings(completeness: dict) -> list[dict]:
+    """Report missing references independently of the scan's completion status."""
+    exceptions = completeness.get("ledger_exceptions")
+    if not isinstance(exceptions, list):
+        return []
+    return [entry for entry in exceptions
+            if isinstance(entry, dict) and entry.get("reason_code") == "reference_missing"]
+
+
+def _skillspector_reference_caveats(completeness: dict) -> list[dict]:
+    """Recognize the pinned scanner's complete result with only missing local references."""
+    if (completeness.get("status") != "complete_with_caveats"
+            or completeness.get("is_complete") is not True
+            or completeness.get("execution_successful") is not True
+            or completeness.get("coverage_percent") != 100
+            or completeness.get("scope_exclusions") != []
+            or completeness.get("limitations") != []
+            or completeness.get("exclude_patterns", []) != []):
+        return []
+    total = completeness.get("total_components")
+    if type(total) is not int or total <= 0:
+        return []
+    for name in ("scanned_components", "fully_inspected_files"):
+        count = completeness.get(name)
+        if type(count) is not int or count != total:
+            return []
+    excluded = completeness.get("excluded_file_count", 0)
+    if type(excluded) is not int or excluded != 0:
+        return []
+    for name in ("partially_inspected_files", "entirely_uninspected_files"):
+        count = completeness.get(name)
+        if type(count) is not int or count != 0:
+            return []
+    exceptions = completeness.get("ledger_exceptions")
+    if not isinstance(exceptions, list) or not exceptions or any(
+            not isinstance(entry, dict) or entry.get("reason_code") != "reference_missing"
+            or entry.get("fatal", False) is not False for entry in exceptions):
+        return []
+    analyzers = completeness.get("analyzer_statuses")
+    if not isinstance(analyzers, list) or not analyzers:
+        return []
+    names = set()
+    ran_static_patterns = False
+    for analyzer in analyzers:
+        if not isinstance(analyzer, dict):
+            return []
+        status = analyzer.get("status")
+        name = analyzer.get("analyzer_id")
+        if not isinstance(name, str) or not name or name in names:
+            return []
+        names.add(name)
+        if name in _OPTIONAL_SKILLSPECTOR_LLM_ANALYZERS:
+            if status not in ("disabled", "not_applicable"):
+                return []
+        elif status not in ("completed", "not_applicable"):
+            return []
+        elif status == "completed" and name.startswith("static_patterns_"):
+            ran_static_patterns = True
+    return exceptions if ran_static_patterns else []
+
+
 def run_skillspector(snapshot_dir: Path, spec: str | list[str] | None, *, requested: bool,
                      timeout: float = DEFAULT_SCANNER_TIMEOUT, egress: dict | None = None,
                      skill_root: Path | None = None) -> dict:
@@ -669,8 +736,13 @@ def run_skillspector(snapshot_dir: Path, spec: str | list[str] | None, *, reques
     if payload.get("execution_successful") is not True:
         reasons.append(f"execution_successful={payload.get('execution_successful')!r}")
     completeness = payload.get("analysis_completeness")
+    reference_caveats = []
+    reference_warnings = []
     if isinstance(completeness, dict):
-        if completeness.get("is_complete") is not True or completeness.get("status") not in (None, "complete"):
+        reference_warnings = _skillspector_reference_warnings(completeness)
+        reference_caveats = _skillspector_reference_caveats(completeness)
+        if not reference_caveats and (completeness.get("is_complete") is not True
+                                      or completeness.get("status") not in (None, "complete")):
             reasons.append(f"analysis_completeness={completeness.get('status')!r}/"
                            f"is_complete={completeness.get('is_complete')!r}")
     else:
@@ -681,8 +753,11 @@ def run_skillspector(snapshot_dir: Path, spec: str | list[str] | None, *, reques
     if reported and check.get("version") and str(reported).lstrip("v") != check["version"]:
         reasons.append(f"metadata.skillspector_version={reported!r} differs from --version")
     risk = payload.get("risk_assessment") if isinstance(payload.get("risk_assessment"), dict) else {}
-    return {**check, "status": "incomplete" if reasons else STATUS_COMPLETED, "incomplete_reasons": reasons,
+    status = "incomplete" if reasons else (
+        STATUS_COMPLETED_WITH_CAVEATS if reference_caveats else STATUS_COMPLETED)
+    return {**check, "status": status, "incomplete_reasons": reasons,
             "analysis_completeness": completeness, "risk_assessment": risk,
+            **({"reference_caveats": reference_warnings} if reference_warnings else {}),
             "reported_version": reported,
             "findings": [_normalize_skillspector_issue(i) for i in issues],
             "raw_report": payload}
@@ -918,7 +993,7 @@ def dependency_coverage(manifests: list[dict], spector: dict) -> dict:
                 "notes": ["Only known dependency file names are recognised; dependencies installed inline (for "
                           "example a pip install line in a script, or a PEP 723 script header) are not detected."]}
     raw = spector.get("raw_report") if isinstance(spector.get("raw_report"), dict) else None
-    if spector.get("status") not in (STATUS_COMPLETED, "incomplete") or raw is None:
+    if spector.get("status") not in (*_SKILLSPECTOR_FINISHED, "incomplete") or raw is None:
         return {**base, "status": "UNAVAILABLE", "source": None, "coverage": "none",
                 "detail": f"SkillSpector did not produce a result ({spector.get('status')})."}
     comp = raw.get("analysis_completeness") if isinstance(raw.get("analysis_completeness"), dict) else {}
@@ -1163,9 +1238,11 @@ def review_skill(skill_dir: Path | str, *, hermes_root: Path | str | None = None
         gaps.append(f"{len(not_covered)} path(s) were not copied into the snapshot, so no scanner saw them.")
     for name in ("hermes_skills_guard", "skillspector"):
         st = checks[name].get("status")
-        if st != STATUS_COMPLETED:
+        accepted = _SKILLSPECTOR_FINISHED if name == "skillspector" else (STATUS_COMPLETED,)
+        if st not in accepted:
             gaps.append(f"{name}: {st}.")
-    if spector_check.get("status") == STATUS_COMPLETED and not spector_check.get("version_pinned"):
+    if (spector_check.get("status") in _SKILLSPECTOR_FINISHED
+            and not spector_check.get("version_pinned")):
         gaps.append(f"skillspector: ran version {spector_check.get('version')}, not the pinned "
                     f"{SKILLSPECTOR_PINNED_VERSION}; its result is shown but not counted as the pinned check.")
     if unsupported:
@@ -1186,7 +1263,8 @@ def review_skill(skill_dir: Path | str, *, hermes_root: Path | str | None = None
     total_scanner_findings = len(hermes_check.get("result", {}).get("findings", [])) \
         + len(spector_check.get("findings", []) or [])
     if not gaps and not observations and total_scanner_findings == 0:
-        status = "COMPLETE_NO_FINDINGS"
+        status = ("COMPLETE_WITH_CAVEATS" if spector_check.get("status") == STATUS_COMPLETED_WITH_CAVEATS
+                  else "COMPLETE_NO_FINDINGS")
 
     hosts: dict[str, dict] = {}
     for d in destinations:
@@ -1290,13 +1368,22 @@ def render_text(report: dict) -> str:
         L.extend("  | " + ln.rstrip("\r") for ln in h["result"]["report_text"].rstrip("\n").split("\n"))
         L.append("")
     s = report["checks"]["skillspector"]
-    if s.get("raw_report") is not None and s.get("status") in (STATUS_COMPLETED, "incomplete"):
+    if s.get("raw_report") is not None and s.get("status") in (*_SKILLSPECTOR_FINISHED, "incomplete"):
         ra = s.get("risk_assessment") or {}
         comp = s.get("analysis_completeness") or {}
         L.append(f"SkillSpector result (its own view, shown as reported; raw JSON kept in the report): "
                  f"recommendation={ra.get('recommendation')} score={ra.get('score')} "
                  f"completeness={comp.get('status') if isinstance(comp, dict) else comp} "
                  f"issues={len(s.get('findings') or [])}")
+    references = s.get("reference_caveats") or []
+    if references:
+        L.append(f"SkillSpector reference caveats: {len(references)} reported missing "
+                 "from the copied snapshot; the referenced material was not reviewed.")
+        for entry in references[:20]:
+            L.append(f"  {entry.get('path')}:{entry.get('start_line')} "
+                     f"{_clip(str(entry.get('message') or 'missing reference'), 240)}")
+        if len(references) > 20:
+            L.append(f"  ... and {len(references) - 20} more (see the JSON report).")
     if s.get("findings"):
         L.append("SkillSpector findings (adapter view):")
         for f in s["findings"]:

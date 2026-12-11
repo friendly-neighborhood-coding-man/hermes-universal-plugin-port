@@ -1,9 +1,6 @@
-# UVP 0.9.0 release candidate: what ships
+# UVP 0.9.0 Essential hotfix: what ships
 
-The installable tree is this commit. Hermes's Git installer clones it at the pinned SHA, and its install scan reads every file except `.git`, caches and virtual environments.
-
-## How this tree maps to its source
-This release is a single snapshot commit whose parent is the published v0.8.0 commit `cd1acd8224aa36d9cd4302ca13b23348846c3090`. Its tree is the tree of the 0.9.0 development source commit with `tests/` removed; every other file is byte-identical. The development history (the source branch and its commits, with the Essential tests and fixtures) is not part of this release and is not needed to install or run it. The exact source commit and both tree hashes are recorded in the release review handoff, outside the repository, because a commit cannot name its own hash. A reviewer with the source branch can check the mapping with `git diff --stat <source commit> <this commit>`, which lists only files under `tests/`.
+This Git build is based directly on the published v0.9.0 pin `ccd0ad51f390d791db423f9da71e73b4627c30b1` and updates the Essential report and its documentation. The published tag, catalog entry and plugin manifest are unchanged. The snapshot includes no Deeper runner or development tests.
 
 | Not in this tree | Why it is development-only |
 |---|---|

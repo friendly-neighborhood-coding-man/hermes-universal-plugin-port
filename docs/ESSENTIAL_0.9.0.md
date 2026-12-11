@@ -54,6 +54,14 @@ approves or performs an installation: the JSON report always has `"authorizes_in
    an `issues` list, `execution_successful` not true, `analysis_completeness.is_complete` not true,
    `metadata.llm_requested` not false, or a version mismatch: each is reported as such, and the
    review is INCOMPLETE. SkillSpector's own recommendation is shown as its view, never as UVP's.
+
+   A pinned, static SkillSpector result that **reports** full coverage of the snapshot
+   with only missing-reference caveats is shown as `completed_with_caveats` in its check.
+   The text and JSON list those references even if the review is incomplete. If all checks
+   completed, findings take precedence: `COMPLETE_WITH_FINDINGS_TO_REVIEW` if any findings
+   or UVP observations exist, and `COMPLETE_WITH_CAVEATS` if only reference caveats remain.
+   Both exit 0; neither means the referenced material was checked or installation was approved.
+   Partial analysis, failed analyzers, or other coverage gaps still yield `INCOMPLETE` (exit 3).
 4. **UVP observations.** Its own static notes, in a separate list:
    - `agent_config_write` (high): code that writes to an agent config file (`CLAUDE.md`, `AGENTS.md`,
      `.claude/settings*`, Hermes `config.yaml`/`SOUL.md`, ...).
