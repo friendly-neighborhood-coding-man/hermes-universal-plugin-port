@@ -291,7 +291,9 @@ def test_b05_container_still_listed_after_rm_stops_the_run():
 
 
 def test_b05_volume_left_is_incomplete():
-    rep, f = run({"volume_ls": lambda s, a, c: R(0, "leftover-volume\n", "", False)})
+    # a volume is left only once a fixture container has existed
+    rep, f = run({"volume_ls": lambda s, a, c: R(0, "leftover-volume\n", "", False)
+                  if any(ci["role"] == "fixture" for ci in s.c.values()) else None})
     assert rep["status"] == "INCOMPLETE"
     assert rep["fixture_launch_count"] == 1
 

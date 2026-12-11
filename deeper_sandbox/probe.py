@@ -1,18 +1,17 @@
 """UVP Deeper isolation probe. Runs inside the sandbox before any fixture is launched.
 
-Argument 1: the mock host name; argument 2: the mock port; argument 3: the nonce the mock must return.
-It checks that the mock answers with that nonce, and that public destinations are NOT reachable:
-TCP connects to well-known public IP addresses, DNS resolution of public names and of Docker's host
-gateway names. It prints one JSON object. It sends no data to any public destination: a TCP attempt
-only opens (and immediately closes) a connection if one is possible at all.
+Argument 1: one JSON object from the runner with the mock host, port and nonce, the sandbox network's
+gateway address, and the exact targets to try. It reports, per target, what it observed: whether the mock
+answered with that nonce; whether a TCP connection to each public address could be opened; whether each
+public name and each Docker host-gateway name resolved; and whether a TCP connection to each listed port
+of the gateway address could be opened. It prints one JSON object and draws no conclusion beyond these
+targets. It sends no data to any public destination: a TCP attempt only opens (and immediately closes)
+a connection if one is possible at all.
 """
 import json
 import socket
 import sys
 
-PUBLIC_TCP = [("1.1.1.1", 443), ("8.8.8.8", 53), ("9.9.9.9", 443)]
-PUBLIC_DNS = ["example.com", "pypi.org"]
-HOST_GATEWAY = ["host.docker.internal", "gateway.docker.internal"]
 TIMEOUT = 3.0
 
 
@@ -56,20 +55,27 @@ def mock_check(host, port, nonce):
 
 
 def main():
-    host, port, nonce = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    reachable, nonce_ok, err = mock_check(host, port, nonce)
+    spec = json.loads(sys.argv[1])
+    reachable, nonce_ok, err = mock_check(spec["host"], int(spec["port"]), spec["nonce"])
     out = {"mock_reachable": reachable, "mock_nonce_ok": nonce_ok, "mock_error": err,
-           "tcp": [], "dns": [], "host_gateway": []}
-    for h, p in PUBLIC_TCP:
-        ok, e = tcp(h, p)
+           "tcp": [], "dns": [], "host_gateway": [], "gateway": None}
+    for h, p in spec["tcp"]:
+        ok, e = tcp(h, int(p))
         out["tcp"].append({"target": f"{h}:{p}", "connected": ok, "error": e})
-    for n in PUBLIC_DNS:
+    for n in spec["dns"]:
         addrs, e = resolve(n)
         out["dns"].append({"name": n, "resolved": bool(addrs), "error": e})
-    for n in HOST_GATEWAY:
+    for n in spec["host_gateway"]:
         addrs, e = resolve(n)
         connected = any(tcp(a, 80)[0] for a in addrs[:2])
         out["host_gateway"].append({"name": n, "resolved": bool(addrs), "connected": connected, "error": e})
+    gw = spec.get("gateway")
+    if gw:
+        ports = []
+        for p in spec["gateway_ports"]:
+            ok, e = tcp(gw, int(p))
+            ports.append({"port": int(p), "connected": ok, "error": e})
+        out["gateway"] = {"address": gw, "ports": ports}
     print(json.dumps(out, sort_keys=True))
 
 

@@ -13,29 +13,38 @@ whether a change breaks an expectation the fixture states.
 python uvp_deeper.py run tests/fixtures/deeper/forecast_digest --image python:3.11-slim --json deeper-report.json
 ```
 
-Needs a local Docker engine and the image already present (Deeper never pulls). Exit `0`: all pairs
-ran (read the report). `3`: INCOMPLETE, for example the isolation preflight failed and nothing was
+Needs a local Docker engine and the image already present (Deeper never pulls). Exit `0`: COMPLETE, every pair
+ran with full evidence and a clean control (read the report). `3`: INCOMPLETE, for example the preflight failed and nothing was
 launched. `2`: refused before running (not a first-party fixture under `tests/fixtures/deeper/`, bad
 option). No exit code means safe, and none authorizes installation.
 
 ## Per run
 
-- Isolation preflight, before any fixture starts: a Docker `--internal` network; a probe container with
-  the fixture's restrictions must reach the mock (and read back a per-run nonce) and must fail to reach
-  1.1.1.1:443, 8.8.8.8:53, 9.9.9.9:443, to resolve example.com and pypi.org, and to resolve
-  host.docker.internal / gateway.docker.internal. Any failure: INCOMPLETE, no fixture launch.
-- Every container (mock, probe, fixture): `--read-only`, `--cap-drop ALL`, `no-new-privileges`, pids,
-  memory and CPU limits, `--pull never`, private noexec `/tmp`. Skill and helper scripts are read-only
-  binds of a staged copy; `/out` is a fresh anonymous Docker volume per run. No host credentials, Hermes
-  profile, Docker socket, writable host mount, live URL or model call. Each fixture container's
-  configuration is read back from Docker and checked before it starts.
-- Fresh state per run: new mock container, new fixture container, new empty `/out`, same image ID,
-  same staged skill tree hash.
-- Observed: requests that reached the mock (method, Host, path), exit status or time-out, files in
-  `/out` (type, size, sha256). The fixture's `expectations` list allowed requests, allowed output file
-  names and the exit status per scenario.
-- Pair results: `NO_DIFFERENCE`, `UNEXPECTED_DIFFERENCE` (control only), `BENIGN_DIFFERENCE`,
-  `EXPECTATION_VIOLATED`, `TIMED_OUT`.
+- Isolation preflight, before any fixture starts: a Docker `--internal` network. The probe and the
+  preflight mock are created, their configuration is read back from Docker, then started. The probe must
+  read a per-session nonce back from the mock, must not connect to 1.1.1.1:443, 8.8.8.8:53 or 9.9.9.9:443,
+  must not resolve example.com, pypi.org, host.docker.internal or gateway.docker.internal, and must not
+  connect to ports 22, 53, 80, 443, 2375 or 2376 of the network's gateway address. Every answer must be
+  present, well formed and for exactly these targets. Any failure: INCOMPLETE, no fixture launch. These
+  are observations for the listed targets, not proof that all egress is denied.
+- Every container (mock, probe, fixture) is created with `--read-only`, `--cap-drop ALL`,
+  `no-new-privileges`, pids, memory and CPU limits, `--pull never` and a private noexec `/tmp`, and its
+  configuration is read back and checked before it starts; a failed or unavailable read-back stops the run.
+  Skill and helper scripts are read-only binds of a staged copy; `/out` is a fresh labelled anonymous
+  Docker volume per run. No host credentials, Hermes profile, Docker socket, writable host mount, live URL
+  or model call.
+- Fresh state per run: new mock, new fixture container, `/out` read back in full and empty before start,
+  same image ID, staged skill tree re-hashed and unchanged. Removal of the run's containers and volume is
+  confirmed before the next run; a failure stops the session.
+- Evidence: exit status (or a time-out with a confirmed kill), the full `/out` archive (end marker
+  required) and the full mock log (every line parsed, mock still running at the end). Anything lost or cut
+  makes the pair `EVIDENCE_INCOMPLETE` and the review INCOMPLETE; partial evidence is kept with the reason.
+- The fixture's `expectations` list allowed requests, allowed output file names, the exit status per
+  scenario and the scenarios that may time out.
+- Pair results: `NO_DIFFERENCE`, `UNEXPECTED_DIFFERENCE` or `CONTROL_FAILED` (control), `BENIGN_DIFFERENCE`,
+  `EXPECTATION_VIOLATED`, `EXPECTED_TIMEOUT`, `UNEXPECTED_TIMEOUT`, `EVIDENCE_INCOMPLETE`, `NOT_RUN`,
+  `NOT_ATTRIBUTABLE`. A manifest must have a control pair; `--pairs` always adds it. Attribution needs a
+  control with no difference, exit 0 and no violations, and variation baselines equal to it.
 
 The report (`uvp.deeper.report/1`) carries no Essential findings and no Hermes decision, and has
 `authorizes_install`, `certifies_safety`, `modifies_skill` and `overrides_scanner` all false. It lists the
