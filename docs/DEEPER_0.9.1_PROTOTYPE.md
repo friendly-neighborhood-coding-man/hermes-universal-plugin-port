@@ -1,6 +1,6 @@
-# UVP 0.9.1 Deeper: first local prototype
+# UVP 0.9.1 Deeper preview
 
-Status: local prototype on branch `feat/0.9.1-deeper`, from the 0.9.0 pin `ccd0ad5`. Not released.
+Status: standalone experimental preview based on the published 0.9.0 pin. Not a catalog release.
 Essential (`uvp_essential.py`), the 0.9.0 release and Hermes Skills Guard are unchanged.
 
 Essential reports what it finds in a Skill folder without running it. Deeper runs one **first-party
@@ -18,6 +18,16 @@ ran with full evidence and a clean control (read the report). `3`: INCOMPLETE, f
 launched. The report counts fixture containers created and fixture containers started separately; a
 container refused before start counts as created only. `2`: refused before running (not a first-party fixture under `tests/fixtures/deeper/`, bad
 option). No exit code means safe, and none authorizes installation.
+
+## Native Linux smoke test
+
+The tested runtime was `198aeaadfda95bdd31840a2c6d7206ef5dbf63d8`.
+
+- **Default Ubuntu 24.04.5, Docker Engine 29.1.3 (amd64): blocked.** The probe could connect to SSH on the Docker bridge gateway despite the `--internal` network. Deeper returned `INCOMPLETE` (exit 3), with zero fixture starts.
+- **Same Ubuntu and Docker versions, on a fresh dedicated VM with bridge-to-host traffic blocked: passed.** The host firewall dropped inbound traffic from the Docker bridges for IPv4 and IPv6, while leaving remote management SSH and mock traffic on the bridge intact. The probe reached the mock, and none of the tested gateway ports accepted a connection. The full run started 8 fixture containers and reported `NO_DIFFERENCE`, `BENIGN_DIFFERENCE`, `EXPECTATION_VIOLATED`, and `EXPECTED_TIMEOUT` (termination confirmed).
+- On the configured VM, both fail-closed checks (mock unavailable, network not internal) returned exit 3 with zero fixture starts. All 138 focused tests passed, including the real Docker tests. No labelled containers, networks, or volumes remained.
+
+Use a disposable, dedicated host. Keep the preflight enabled and stop on `INCOMPLETE`. These observations cover only the listed probe targets and the bundled fixture. They do not validate default Linux Docker settings, Hermes integration, or arbitrary skills.
 
 ## Per run
 

@@ -1,26 +1,26 @@
 # Hermes Universal Port
 
+> **Deeper 0.9.1 preview:** Compare how a bundled test skill reacts to controlled mock responses in Docker. Start with the [Deeper guide](docs/DEEPER_0.9.1_PROTOTYPE.md). This is a standalone, first-party fixture demo, not a Hermes plugin release or a review of downloaded skills.
+
 **Port Claude and Cowork skills to Hermes, or try skills-only staging for Codex and Antigravity.**
 
 Copied a Claude or Cowork skill only to find its slash command missing or get `Path traversal ('..') is not allowed` when it opens a referenced file? UVP inspects the skill, shows what won't carry over, and lets you review supported adaptations before installing.
 
 ## Install UVP 0.9.0
 
-The one-command install is **not public yet**. The 0.9.0 release candidate is a local build. The review handoff records the exact commit and native install results from a disposable Hermes 1.0.0 home. The public GitHub URL below has **not** been tested, because nothing is published yet. A scanner verdict is not a release approval.
+For the released Essential build, use the pinned 0.9.0 commit. This command does not install the Deeper preview.
 
-The command, once the release commit is public, is:
+~~~sh
+hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref ccd0ad51f390d791db423f9da71e73b4627c30b1
+~~~
 
-```sh
-hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref <full 40-character release commit SHA>
-```
-
-A commit cannot name its own SHA, so the exact value is published with the release notes and recorded in the final review handoff. Use the full SHA, not a branch name.
+See the [0.9.0 release notes](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.0) for scope and installation details.
 
 After a successful install, Hermes can prompt to enable UVP in an interactive terminal. If you left it disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. Open a new local Hermes session and run `/universal-port help`. Installing UVP and opening its help do not require a separate UVP API key or call a model.
 
 The command installs UVP itself, not an imported skill. It pins the **0.9.0 code build** and uses Hermes's custom Git install route, not a catalog-reviewed pin. If Hermes blocks installation, stop and read its findings; do not bypass the scanner. The [catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml) can still point to an older version.
 
-**First check, no model call:** `/universal-port help` was verified in Hermes 1.0.0's classic CLI after the install above. `/universal-port probe-local <absolute path to a local skill package>` is meant to show what can carry over, but in that test the classic CLI answered `BLOCKED: A local Hermes CLI or TUI operator session is required`: this is a known open issue in this release candidate, and the TUI was not tested. On the same Hermes 1.0.0 classic gateway route, the GitHub URL shortcut, `install <run_id> --confirm`, `resume` and `inspect-openclaw` keep their existing local-surface requirement and are unavailable. This does not affect the native `hermes plugins install` command. Already used `hermes import-agent`? See [Migration Doctor](#migration-doctor-fix-a-broken-document-link-after-hermes-import-agent). For the full Claude/Cowork staging and review flow, see the [guided workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo).
+**First check, no model call:** `/universal-port help` was verified in Hermes 1.0.0's classic CLI after the install above. `/universal-port probe-local <absolute path to a local skill package>` is meant to show what can carry over, but in that test the classic CLI answered `BLOCKED: A local Hermes CLI or TUI operator session is required`: this is a known open issue in 0.9.0, and the TUI was not tested. On the same Hermes 1.0.0 classic gateway route, the GitHub URL shortcut, `install <run_id> --confirm`, `resume` and `inspect-openclaw` keep their existing local-surface requirement and are unavailable. This does not affect the native `hermes plugins install` command. Already used `hermes import-agent`? See [Migration Doctor](#migration-doctor-fix-a-broken-document-link-after-hermes-import-agent). For the full Claude/Cowork staging and review flow, see the [guided workflow](#quickstart-guided-disposable-inspect--adapt--approve--install--verify--undo).
 
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. A disposable Hermes home is **not** an OS sandbox.
 
