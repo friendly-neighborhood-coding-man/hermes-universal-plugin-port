@@ -351,7 +351,7 @@ def test_b06_gateway_address_unknown_fails():
 def test_b06_check_names_say_what_was_observed():
     rep, _ = run()
     ids = set(checks(rep))
-    assert {"public_tcp_targets_unreachable", "public_dns_names_unresolved", "host_gateway_names_unresolved",
+    assert {"public_tcp_no_connection_succeeded", "public_dns_names_unresolved", "host_gateway_names_unresolved",
             "network_gateway_no_open_port", "network_internal_flag", "mock_reachable"} <= ids
     assert "host_gateway_blocked" not in ids and "egress_blocked_tcp" not in ids
     text = deep.render_text(rep)

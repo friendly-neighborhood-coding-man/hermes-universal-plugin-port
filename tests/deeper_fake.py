@@ -78,15 +78,36 @@ def config_from_args(a: list[str], image_id: str = IMG) -> dict:
     for spec in _flag_values(a, "--tmpfs"):
         p, _, opts = spec.partition(":")
         tmpfs[p] = opts
+    ports = {}
+    for spec in _flag_values(a, "-p") + _flag_values(a, "--publish"):
+        ports[spec.rsplit(":", 1)[-1] + "/tcp"] = [{"HostIp": "", "HostPort": spec.split(":")[0]}]
+    nets = _flag_values(a, "--network") or ["bridge"]
+    # Effective settings as Docker Desktop 29 reports them for a created container (platform defaults
+    # where the runner sets nothing), derived from the flags the runner actually passed.
     return {"Image": image_id,
             "State": {"Status": "created", "Running": False},
+            "NetworkSettings": {"Networks": {n: {"Aliases": _flag_values(a, "--network-alias") or None} for n in nets}},
             "HostConfig": {"ReadonlyRootfs": "--read-only" in a, "Privileged": "--privileged" in a,
                            "CapDrop": _flag_values(a, "--cap-drop"), "CapAdd": _flag_values(a, "--cap-add") or None,
                            "SecurityOpt": _flag_values(a, "--security-opt"),
                            "NetworkMode": (_flag_values(a, "--network") or ["default"])[0],
                            "PidsLimit": int((_flag_values(a, "--pids-limit") or ["0"])[0]),
                            "Memory": _mem((_flag_values(a, "--memory") or ["0"])[0]),
-                           "Tmpfs": tmpfs, "PidMode": "", "IpcMode": "private", "Devices": []},
+                           "Tmpfs": tmpfs, "PidMode": (_flag_values(a, "--pid") or [""])[0],
+                           "IpcMode": (_flag_values(a, "--ipc") or ["private"])[0],
+                           "UsernsMode": (_flag_values(a, "--userns") or [""])[0],
+                           "UTSMode": (_flag_values(a, "--uts") or [""])[0],
+                           "CgroupnsMode": (_flag_values(a, "--cgroupns") or ["private"])[0],
+                           "Runtime": (_flag_values(a, "--runtime") or ["runc"])[0],
+                           "Dns": _flag_values(a, "--dns") or None, "DnsOptions": _flag_values(a, "--dns-option"),
+                           "DnsSearch": _flag_values(a, "--dns-search"),
+                           "ExtraHosts": _flag_values(a, "--add-host") or None,
+                           "PortBindings": ports, "PublishAllPorts": "-P" in a or "--publish-all" in a,
+                           "VolumesFrom": _flag_values(a, "--volumes-from") or None, "Links": None,
+                           "DeviceRequests": None, "GroupAdd": None,
+                           "MaskedPaths": ["/proc/acpi", "/proc/kcore", "/proc/keys"],
+                           "ReadonlyPaths": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+                           "Devices": []},
             "Config": {"Env": IMAGE_ENV + _flag_values(a, "-e"), "User": (_flag_values(a, "--user") or [""])[0]},
             "Mounts": mounts}
 
@@ -113,11 +134,13 @@ class Fake:
         hg = getattr(d, "PROBE_HOST_GATEWAY_NAMES", ["host.docker.internal"])
         ports = getattr(d, "PROBE_GATEWAY_PORTS", [])
         return {"mock_reachable": True, "mock_nonce_ok": True, "mock_error": None,
-                "tcp": [{"target": f"{h}:{p}", "connected": False, "error": "OSError: unreachable"} for h, p in tcp],
+                "tcp": [{"target": f"{h}:{p}", "connected": False, "errno": 101,
+                         "error": "OSError: [Errno 101] Network is unreachable"} for h, p in tcp],
                 "dns": [{"name": n, "resolved": False, "error": "gaierror"} for n in dns],
                 "host_gateway": [{"name": n, "resolved": False, "connected": False, "error": "gaierror"} for n in hg],
                 "gateway": {"address": GATEWAY,
-                            "ports": [{"port": p, "connected": False, "error": "ConnectionRefusedError"} for p in ports]}}
+                            "ports": [{"port": p, "connected": False, "errno": 111,
+                                       "error": "ConnectionRefusedError: [Errno 111] Connection refused"} for p in ports]}}
 
     def hook(self, key, args, **ctx):
         h = self.hooks.get(key)

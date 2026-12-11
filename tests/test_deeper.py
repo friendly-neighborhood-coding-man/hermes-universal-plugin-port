@@ -97,7 +97,7 @@ def test_full_run_completes_with_preflight_passed(full_report):
     assert r["status"] == "COMPLETE", r["incomplete_reasons"]
     assert r["preflight"]["status"] == "PASS"
     ids = {c["id"]: c for c in r["preflight"]["checks"]}
-    for cid in ("image_present_locally", "network_internal_flag", "mock_reachable", "public_tcp_targets_unreachable",
+    for cid in ("image_present_locally", "network_internal_flag", "mock_reachable", "public_tcp_no_connection_succeeded",
                 "public_dns_names_unresolved", "host_gateway_names_unresolved", "network_gateway_no_open_port"):
         assert ids[cid]["ran"] is True and ids[cid]["passed"] is True, ids[cid]
     assert r["fixture_launch_count"] == len(r["runs"]) == 8
@@ -242,7 +242,7 @@ def test_network_not_internal_stops_before_any_probe_or_launch():
     ids = {c["id"]: c for c in r["preflight"]["checks"]}
     assert ids["network_internal_flag"]["ran"] is True and ids["network_internal_flag"]["passed"] is False
     # no egress attempt is made from a network that is not internal
-    assert ids["public_tcp_targets_unreachable"]["ran"] is False
+    assert ids["public_tcp_no_connection_succeeded"]["ran"] is False
     assert not [c for c in backend.calls if f"{deep.ROLE_LABEL}=probe" in c]
     assert fixture_launches(backend.calls) == []
     assert leftovers(r["run_label"]) == ("", "")
@@ -275,12 +275,12 @@ def test_egress_reachable_stops_before_fixture_launch():
     r = deep.run_deeper(FIXTURE, image=IMAGE, run_timeout=5, docker=fake)
     assert r["status"] == "INCOMPLETE"
     ids = {c["id"]: c for c in r["preflight"]["checks"]}
-    c = ids["public_tcp_targets_unreachable"]
+    c = ids["public_tcp_no_connection_succeeded"]
     assert c["ran"] is True and c["passed"] is False
     assert fixture_launches(fake.calls) == []
     assert r["fixture_launch_count"] == 0
     # an INCOMPLETE report still says which checks ran and carries a summary
-    assert "preflight: public_tcp_targets_unreachable (FAILED)" in r["checks"]["ran"]
+    assert "preflight: public_tcp_no_connection_succeeded (FAILED)" in r["checks"]["ran"]
     assert r["summary"]["pairs"] == {}
 
 
