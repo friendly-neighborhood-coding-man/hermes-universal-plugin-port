@@ -54,6 +54,8 @@ option). No exit code means safe, and none authorizes installation.
   `NOT_ATTRIBUTABLE`. A manifest must have a control pair; `--pairs` always adds it. Attribution needs a
   control with no difference, exit 0 and no violations, and variation baselines equal to it.
 
+Raw JSON may contain local paths (including the Docker CLI and fixture paths). Before sharing a report, redact those paths in a copy and keep the original evidence unchanged.
+
 The report (`uvp.deeper.report/1`) carries no Essential findings and no Hermes decision, and has
 `authorizes_install`, `certifies_safety`, `modifies_skill` and `overrides_scanner` all false. It lists the
 checks that ran, the ones that are only inferred, and the coverage gaps.

@@ -135,13 +135,19 @@ def test_n03_pre_start_refusal_is_not_a_launch():
     text = deep.render_text(rep)
     assert "Fixture launched: True" not in text
     assert "8 created, 0 started" in text
+    assert "No fixture container started" in text
+    assert "A first-party fixture container started" not in text
+    assert "the Skill ran" not in text
 
 
 def test_n03_counts_on_a_full_run():
     rep, _ = run()
     assert rep["fixture_containers_created"] == rep["fixture_containers_started"] == 8
     assert rep["fixture_launched"] is True
-    assert "8 created, 8 started" in deep.render_text(rep)
+    text = deep.render_text(rep)
+    assert "8 created, 8 started" in text
+    assert "A first-party fixture container started outside Hermes" in text
+    assert "No fixture container started" not in text
 
 
 # --- N-04 effective settings read back for every role -------------------------------------------------

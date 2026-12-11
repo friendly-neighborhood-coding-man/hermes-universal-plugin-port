@@ -977,8 +977,8 @@ COVERAGE_OBSERVED = [
     "the last 2000 characters of the fixture's stdout and stderr (kept, not compared)",
 ]
 COVERAGE_NOT_OBSERVED = [
-    "the Skill ran as its own script (the fixture's command) in a plain Python container, not inside a "
-    "Hermes agent, gateway or profile; Hermes's tool and permission layer was not exercised",
+    "Hermes agent, gateway, profile, tool and permission behavior: fixture containers, when started, "
+    "run the first-party script directly rather than through Hermes",
     "connection attempts to any destination other than the mock: not recorded, so a Skill that tries a "
     "public host shows only as a failure or a missing request",
     "DNS lookups made by the Skill",
@@ -1254,7 +1254,10 @@ def render_text(report: dict) -> str:
     w(f"UVP Deeper ({report['version']}) - paired runs of a first-party fixture")
     w(f"Status: {report['status']}")
     w(INSTALL_NOTE)
-    w("The Skill's script ran in a plain container, not through Hermes; no third-party Skill was run.")
+    if report["fixture_containers_started"] > 0:
+        w("A first-party fixture container started outside Hermes; no third-party Skill was run.")
+    else:
+        w("No fixture container started; neither Hermes nor a third-party Skill was run.")
     att = report.get("attribution", {})
     if report["pairs"]:
         w(f"Attribution to the response: {'available (control clean and stable)' if att.get('available') else 'UNAVAILABLE'}")
