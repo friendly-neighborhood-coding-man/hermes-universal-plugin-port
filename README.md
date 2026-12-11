@@ -1,20 +1,22 @@
 # Hermes Universal Port
 
-**Port Claude and Cowork skills to Hermes, or try skills-only staging for Codex and Antigravity.**
+**Find and repair supported breakage in skills imported into Hermes.**
 
-Copied a Claude or Cowork skill only to find its slash command missing or get `Path traversal ('..') is not allowed` when it opens a referenced file? UVP inspects the skill, shows what won't carry over, and lets you review supported adaptations before installing.
+An importer can copy a skill and still leave its documentation links or slash commands broken. UVP shows what failed, lets you review a supported repair before applying it, and keeps a rollback path. Try the [Migration Doctor walkthrough](#migration-doctor-fix-a-broken-document-link-after-hermes-import-agent) or see the [before/after example](#before-and-after-one-tested-package).
 
-## Install UVP 0.8.0
+## Install UVP 0.9.0
 
-Install the pinned [0.8.0 release](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.8.0) directly from GitHub on Hermes Agent 1.0.0:
+Install the pinned [0.9.0 release](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.0) directly from GitHub on Hermes Agent 1.0.0:
 
 ```sh
-hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref cd1acd8224aa36d9cd4302ca13b23348846c3090
+hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref ccd0ad51f390d791db423f9da71e73b4627c30b1
 ```
 
-Use the full commit SHA, not a branch name. The public GitHub install and activation passed in a fresh Windows Hermes 1.0.0 profile, with no install confirmation prompt. The pin uses Hermes's custom Git install route, not its [catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml). If Hermes blocks the install, read its findings; do not bypass the scanner.
+The public GitHub install and activation were verified in fresh Hermes 1.0.0 profiles on Windows and Ubuntu. This installs UVP itself, not an imported skill. The command uses the exact release commit, not this branch or the separate [Hermes catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml). If Hermes blocks the install, read its findings; do not bypass the scanner.
 
-If you left the plugin disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. In a new Hermes session, run `/universal-port help`. The help command worked in the classic CLI on the same release tree; neither installation nor help needs a separate UVP API key or a model call.
+If you left the plugin disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. Open a new local Hermes session and run `/universal-port help`. This first check was verified in the classic CLI and needs no model call or separate UVP API key.
+
+**Review a local skill before installing it.** [Essential in 0.9.0](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.0#review-a-skill) is a separate, read-only command. It leaves the Hermes Skills Guard decision unchanged and adds file-and-line observations. The default example skips SkillSpector and deliberately returns `INCOMPLETE` (exit 3); exit 0 means review completed, never install approval.
 
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. A disposable Hermes home is **not** an OS sandbox.
 
@@ -169,11 +171,12 @@ Hermes's `agent-importers` plugin documents that it copies Skills into `~/.herme
 
 This comparison is **documentation-based** ([`importer_comparison.py`](importer_comparison.py)). The 0.7.1 Migration Doctor test ran the official importer on a synthetic skill and reproduced the broken document link; the slash-command case was not checked.
 
-## Feature status in 0.8.0
+## Feature status in 0.9.0
 
 | Feature | Status |
 |---|---|
-| Pinned Git install | Verified with a fresh Windows Hermes 1.0.0 profile. Catalog versions are independent. |
+| Pinned Git install | Verified in fresh Windows and Ubuntu Hermes 1.0.0 profiles. Catalog versions are independent. |
+| Essential | Standalone read-only pre-install review for local skills. It does not override Skills Guard or approve installs. |
 | Claude/Cowork | Skills-only guided port for the pinned pilot package. Migration Doctor repairs supported patterns on imported skills. |
 | `propose-fix` | Experimental. Uses the active Hermes model to suggest a text diff for review; never applies or executes it. |
 | Codex and Antigravity | Skills-only staging preview. Staging does not install or run the result. |
