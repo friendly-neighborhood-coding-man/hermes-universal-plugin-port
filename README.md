@@ -30,6 +30,8 @@ This is the optional, standalone TypeScript scanner, separate from the Python Es
 
 The 556-case corpus includes development cases. The comparison chart omits 74 Suspicious-labeled cases; warning thresholds are not severity-equivalent. These are benchmark warning rates, not validated real-world detection or false-positive rates.
 
+Use Essential TS as a first pass. If it reports Severe, Suspicious, or Not assessed, verify the cited files and cross-check with Hermes Skills Guard or SkillSpector. No warning is not install approval.
+
 [How to run the preview](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/blob/2bb61e0b4e620ed5aaa3d0cdc19b935c8adb8655/essential-ts/README.md) · [Remeasurement after two coverage fixes](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.1#after-two-coverage-fixes-5bc1c9f)
 
 ## Before and after: one tested package
@@ -45,7 +47,9 @@ This holds for all three pilot Skills. Both failures are real Hermes behaviour, 
 
 **Codex or Antigravity?** [Skills-only staging](#preview-codex-and-antigravity-skills-only-staging) is a preview in this release. It doesn't connect accounts or bring across MCP, hooks, or rules. Validate each staged package before installation.
 
-## Essential benchmark: 556 static reviews
+<a name="essential-benchmark-556-static-reviews"></a>
+
+## Bundled Python Essential benchmark: 556 static reviews
 
 On the fixed SkillTrustBench v1.1 evaluation split, the two scanners surfaced different warnings. This table shows the share of each benchmark label with at least one HIGH or CRITICAL finding.
 
@@ -53,7 +57,7 @@ On the fixed SkillTrustBench v1.1 evaluation split, the two scanners surfaced di
 | --- | ---: | ---: | ---: | ---: |
 | Hermes Skills Guard | 222 (70.3%) | 28 (37.8%) | 23 (13.9%) | 522/556 (93.9%) |
 | NVIDIA SkillSpector, no LLM | 271 (85.8%) | 45 (60.8%) | 57 (34.3%) | 358/556 (64.4%) |
-| Essential (both + UVP observations) | 287 (90.8%) | 55 (74.3%) | 67 (40.4%) | 309/556 (55.6%) |
+| Bundled Python Essential (both scanners + UVP observations) | 287 (90.8%) | 55 (74.3%) | 67 (40.4%) | 309/556 (55.6%) |
 
 Warnings from incomplete reviews are included. These are warning rates by dataset label, not validated detection or false-positive rates. No Skill code was executed; Deeper was not evaluated. [Method, timing, and charts](docs/ESSENTIAL_BENCHMARK.md).
 
@@ -195,12 +199,15 @@ Hermes's `agent-importers` plugin documents that it copies Skills into `~/.herme
 
 This comparison is **documentation-based** ([`importer_comparison.py`](importer_comparison.py)). The 0.7.1 Migration Doctor test ran the official importer on a synthetic skill and reproduced the broken document link; the slash-command case was not checked.
 
-## Feature status in 0.9.0
+<a name="feature-status-in-090"></a>
+
+## Feature status in 0.9.1
 
 | Feature | Status |
 |---|---|
 | Pinned Git install | Verified in fresh Windows and Ubuntu Hermes 1.0.0 profiles. Catalog versions are independent. |
-| Essential | Standalone read-only pre-install review for local skills. It does not override Skills Guard or approve installs. |
+| Bundled Python Essential | Read-only pre-install review for local skills. It does not override Skills Guard or approve installs. |
+| Essential TS (preview) | Separate offline static scanner for one skill at a time. Requires Node.js 24, is licensed Apache-2.0, and is not installed or called by the plugin. |
 | Claude/Cowork | Skills-only guided port for the pinned pilot package. Migration Doctor repairs supported patterns on imported skills. |
 | `propose-fix` | Experimental. Uses the active Hermes model to suggest a text diff for review; never applies or executes it. |
 | Codex and Antigravity | Skills-only staging preview. Staging does not install or run the result. |
