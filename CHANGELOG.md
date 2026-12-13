@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1: Essential review maintenance
+
+- Includes the v0.9.0 reporting hotfix: SkillSpector findings stay visible when references cannot be resolved. Missing coverage still means an incomplete review.
+- Documents the optional standalone Essential TS preview. The Hermes plugin neither installs it nor calls it. Deeper is not included.
+
 ## 0.8.0 (local, not released): skill repairs and in-session AI suggestions
 
 - Documented the planned pinned native Git install; the catalog pin is independent. See the exact-commit review handoff for install and activation evidence. The Hermes 1.0.0 classic gateway does not qualify for probe-local, the GitHub URL shortcut, install --confirm, resume or inspect-openclaw. Native plugin installation is separate.

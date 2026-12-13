@@ -4,29 +4,19 @@
 
 An importer can copy a skill and still leave its documentation links or slash commands broken. UVP shows what failed, lets you review a supported repair before applying it, and keeps a rollback path. Try the [Migration Doctor walkthrough](#migration-doctor-fix-a-broken-document-link-after-hermes-import-agent) or see the [before/after example](#before-and-after-one-tested-package).
 
-## Install UVP 0.9.0
+## Install UVP 0.9.1
 
-Install the pinned [0.9.0 release](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.0) directly from GitHub on Hermes Agent 1.0.0:
-
-```sh
-hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref ccd0ad51f390d791db423f9da71e73b4627c30b1
-```
-
-The public GitHub install and activation were verified in fresh Hermes 1.0.0 profiles on Windows and Ubuntu. This installs UVP itself, not an imported skill. The command uses the exact release commit, not this branch or the separate [Hermes catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/universal-plugin-port.yaml). If Hermes blocks the install, read its findings; do not bypass the scanner.
-
-If you left the plugin disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. Open a new local Hermes session and run `/universal-port help`. This first check was verified in the classic CLI and needs no model call or separate UVP API key.
-
-**Review a local skill before installing it.** [Essential in 0.9.0](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.0#review-a-skill) is a separate, read-only command. It leaves the Hermes Skills Guard decision unchanged and adds file-and-line observations. The default example skips SkillSpector and deliberately returns `INCOMPLETE` (exit 3); exit 0 means review completed, never install approval.
-
-### Essential reporting hotfix
-
-The original `v0.9.0` tag above is unchanged. For the reporting hotfix, install this separate Git pin on Hermes Agent 1.0.0:
+Copy the immutable commit SHA from the [v0.9.1 release](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.1):
 
 ```sh
-hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref e3509488acdfb6891441a944c34f089e32309378
+hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref COMMIT_SHA
 ```
 
-The hotfix keeps findings visible when SkillSpector reports unresolved-reference caveats. It does not change Hermes's install decision. See the [hotfix notes](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/blob/e3509488acdfb6891441a944c34f089e32309378/CHANGELOG.md#090-essential-reporting-hotfix-separate-git-pin) for report-format compatibility.
+This is the custom Git route, not the Hermes catalog pin. If Hermes blocks installation, read its findings; do not bypass the scanner. If the plugin is disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. Open a new local Hermes session and run `/universal-port help`.
+
+**Review a local skill before installing it.** The bundled [Python Essential reviewer](docs/ESSENTIAL_0.9.0.md) includes the 0.9.0 reporting hotfix. The Hermes-only example still returns `INCOMPLETE` (exit 3) when SkillSpector is skipped. A completed review is not install approval.
+
+**Try Essential TS separately.** The [standalone Essential TS preview](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/essential-ts-v0.1.0-preview.1) reviews one local skill with a deterministic static analyzer. It requires Node.js 24 and is not installed or called by the Hermes plugin. It ships under Apache-2.0 with a NOTICE; the UVP plugin remains MIT-licensed. Deeper is not included.
 
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. A disposable Hermes home is **not** an OS sandbox.
 

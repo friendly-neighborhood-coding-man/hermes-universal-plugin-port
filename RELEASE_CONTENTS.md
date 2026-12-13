@@ -1,4 +1,8 @@
-# UVP 0.8.0 release candidate: what ships
+# UVP v0.9.1: what ships
+
+This tree includes the Python Essential reviewer and its reporting hotfix. Essential TS is a separate download, and Deeper is not shipped.
+
+## Inherited UVP 0.8.0 packaging notes
 
 The installable tree is this commit. Hermes's Git installer clones it at the pinned SHA, and its install scan reads every file except `.git`, caches and virtual environments.
 
