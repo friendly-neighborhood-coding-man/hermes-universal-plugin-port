@@ -6,10 +6,10 @@ An importer can copy a skill and still leave its documentation links or slash co
 
 ## Install UVP 0.9.1
 
-Copy the immutable commit SHA from the [v0.9.1 release](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.1):
+Install the pinned [v0.9.1 release](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.1):
 
 ```sh
-hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref COMMIT_SHA
+hermes plugins install https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port.git --ref 52a864da6f651aeb00e5e3a904ba00ba00b7a009
 ```
 
 This is the custom Git route, not the Hermes catalog pin. If Hermes blocks installation, read its findings; do not bypass the scanner. If the plugin is disabled, run `hermes plugins enable universal-plugin-port --no-allow-tool-override`. Open a new local Hermes session and run `/universal-port help`.
@@ -19,6 +19,18 @@ This is the custom Git route, not the Hermes catalog pin. If Hermes blocks insta
 **Try Essential TS separately.** The [standalone Essential TS preview](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/essential-ts-v0.1.0-preview.1) reviews one local skill with a deterministic static analyzer. It requires Node.js 24 and is not installed or called by the Hermes plugin. It ships under Apache-2.0 with a NOTICE; the UVP plugin remains MIT-licensed. Deeper is not included.
 
 > UVP is an independent community project, not an official Hermes, Nous Research or Anthropic component. A disposable Hermes home is **not** an OS sandbox.
+
+## Essential TS preview benchmark
+
+This is the optional, standalone TypeScript scanner, separate from the Python Essential reviewer shipped with v0.9.1. The charts show the frozen baseline for an offline scan of one skill at a time (5b275b1).
+
+![Warning rates on the same benchmark for Essential TS, NVIDIA SkillSpector and Hermes Skills Guard](https://raw.githubusercontent.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/2bb61e0b4e620ed5aaa3d0cdc19b935c8adb8655/essential-ts/assets/essential-ts-scanner-comparison.png)
+
+![Essential TS verdicts for each label, including Not assessed](https://raw.githubusercontent.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/2bb61e0b4e620ed5aaa3d0cdc19b935c8adb8655/essential-ts/assets/essential-ts-frozen-verdicts.png)
+
+The 556-case corpus includes development cases. The comparison chart omits 74 Suspicious-labeled cases; warning thresholds are not severity-equivalent. These are benchmark warning rates, not validated real-world detection or false-positive rates.
+
+[How to run the preview](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/blob/2bb61e0b4e620ed5aaa3d0cdc19b935c8adb8655/essential-ts/README.md) · [Remeasurement after two coverage fixes](https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port/releases/tag/v0.9.1#after-two-coverage-fixes-5bc1c9f)
 
 ## Before and after: one tested package
 
